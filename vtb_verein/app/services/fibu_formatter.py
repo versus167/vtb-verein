@@ -94,8 +94,8 @@ def felder(p: FibuExportPosition) -> list[str]:
     f[25] = _clean(p.plz)               # PLZ
     f[26] = _clean(p.ort)               # Ort
     f[27] = _land(p.land)               # Land
-    if p.lastschrifteinzug:
-        f[36] = _clean(p.lastschrifteinzug)  # Lastschrifteinzug (1)
+    if p.lastschrifteinzug is not None:
+        f[36] = _clean(p.lastschrifteinzug)  # Lastschrifteinzug (0 = aus, 1 = Lastschrift)
     f[39] = _clean(p.dokument)          # Dokument zur Erfassung (Belegdateiname, z.B. B12.pdf)
     f[40] = _clean(p.iban)              # IBAN
     f[41] = _clean(p.bic)              # BIC

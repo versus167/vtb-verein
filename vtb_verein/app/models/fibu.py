@@ -87,7 +87,7 @@ class FibuExportPosition:
     faelligkeitsdatum: Optional[str] = None  # Feld 11 (ISO)
     buchungstext: str = ""             # Feld 12
     kontenart: str = "D"               # Feld 19 'D' Debitor (Beitrag/Gebühr) | 'K' Kreditor (ÜL-Honorar) | 'S' Sachkonto (Kasse)
-    lastschrifteinzug: Optional[int] = None  # Feld 36 (1 = Lastschrift)
+    lastschrifteinzug: Optional[int] = None  # Feld 36 (1 = Lastschrift, 0 = aus, None = leer/unverändert)
     dokument: Optional[str] = None     # Feld 39 (Dokument zur Erfassung – Belegdateiname, z.B. 'B12.pdf')
     # Debitor-Stammdaten
     suchname: str = ""                 # Feld 20 (Adresscode)

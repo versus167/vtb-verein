@@ -54,7 +54,8 @@ Konten-Auflösung:
 - Gegenkonto (Feld 01)    = Regel/Gebühr.gegenkonto, sonst default_gegenkonto
 - Kostenstelle (Feld 07)  = Gebühr-Override → Abteilung → Verein-Default (12)
 - Kostenträger (Feld 08)  = Gebühr-Override → default_kostentraeger (1)
-- Lastschrift-Kennzeichen (Feld 36) + Mandatsdaten nur bei zahlungsart='lastschrift'.
+- Lastschrift-Kennzeichen (Feld 36) = 1 + Mandatsdaten nur bei zahlungsart='lastschrift';
+  andere gesetzte Zahlungsart → 0, damit hmd die Lastschrift abschaltet (s. _lastschrifteinzug).
   Mandatsreferenz (Feld 47) = mitglied.sepa_mandatsref (Altsystem-Import), sonst
   automatisch = Mitgliedsnummer; Mandatsdatum (Feld 48) sonst = Eintrittsdatum.
 - Belegnummer (Feld 04) = OPOS-Schlüssel und über die hmd Teil des Lastschrifttexts, daher
@@ -129,6 +130,25 @@ def _plus_tage(iso, tage):
         return (date.fromisoformat(iso[:10]) + timedelta(days=tage)).isoformat()
     except (ValueError, TypeError):
         return None
+
+
+def _lastschrifteinzug(zahlungsart: str, iban: Optional[str],
+                       mandatsref: Optional[str]) -> Optional[int]:
+    """Feld 36 einer Debitor-Zeile. hmd übernimmt es beim Speichern des Imports in die
+    Stammdaten des Debitors (getestet am 29.11.2026, #213):
+
+    - 1 → Bankverbindung + SEPA-Mandat anlegen bzw. überschreiben, Basis-Lastschrift an
+    - 0 → Lastschrift aus („Keine Lastschrift verwenden"), Mandat bleibt stehen
+    - leer → nichts ändert sich
+
+    Ein leeres Feld reicht für Überweiser also nicht: Wer von Lastschrift auf
+    Überweisung wechselt, würde in hmd weiter eingezogen. Leer bleibt das Feld nur,
+    wo die App nichts Belastbares weiß – Lastschrift ohne IBAN/Mandat (fehlende Daten
+    sollen keinen Einzug in hmd abschalten) und eine nicht gesetzte Zahlungsart (der
+    Mitglied-Dialog zeigt sie als Lastschrift an)."""
+    if zahlungsart == 'lastschrift':
+        return 1 if (iban and mandatsref) else None
+    return 0 if zahlungsart else None
 
 
 def _gegenbuchungs_grund(row: dict) -> Optional[str]:
@@ -517,9 +537,10 @@ class FibuExportService:
         person = f"{nachname}, {vorname}" if vorname else nachname
         iban = row.get('iban')
         # SEPA-/Lastschrift-Daten nur für Mitglieder mit zahlungsart='lastschrift' –
-        # ein Überweiser bekommt weder das Lastschrift-Kennzeichen (Feld 36) noch eine
+        # ein Überweiser bekommt weder Lastschrift-Kennzeichen 1 (Feld 36) noch eine
         # (ggf. aus der Mitgliedsnummer abgeleitete) Mandatsreferenz.
-        ist_lastschrift = row.get('zahlungsart') == 'lastschrift'
+        zahlungsart = (row.get('zahlungsart') or '').strip()
+        ist_lastschrift = zahlungsart == 'lastschrift'
         # Mandatsreferenz: gespeicherter Wert (z.B. aus dem Altsystem-Import) hat Vorrang;
         # sonst – insb. für neu angelegte Lastschrift-Mitglieder – automatisch aus der
         # Mitgliedsnummer ableiten. Mandatsdatum fällt auf das Eintrittsdatum zurück.
@@ -564,7 +585,7 @@ class FibuExportService:
             # von der Kontoauszugszeile zurück zum einzelnen Posten in der App.
             buchungstext=(_buchungstext(bezeichnung, person, grund)
                           + (f" ({kennung})" if beleg != kennung else "")),
-            lastschrifteinzug=1 if (ist_lastschrift and iban and mandatsref) else None,
+            lastschrifteinzug=_lastschrifteinzug(zahlungsart, iban, mandatsref),
             suchname=str(nummer) if nummer is not None else '',
             nachname=nachname,
             vorname=vorname,
