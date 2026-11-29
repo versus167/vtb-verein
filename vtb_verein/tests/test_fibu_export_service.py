@@ -73,6 +73,10 @@ class TestFormatterFelder:
         assert ff.felder(_pos(lastschrifteinzug=None))[36] == ''
         assert ff.felder(_pos(lastschrifteinzug=1))[36] == '1'
 
+    def test_lastschrift_aus_wird_als_null_geschrieben(self):
+        # 0 ist ein echter Wert (hmd schaltet damit die Lastschrift ab), nicht „leer".
+        assert ff.felder(_pos(lastschrifteinzug=0))[36] == '0'
+
     def test_land_fallback_de(self):
         assert ff.felder(_pos(land=None))[27] == 'DE'
         assert ff.felder(_pos(land='Deutschland'))[27] == 'DE'  # zu lang → Fallback
@@ -526,21 +530,31 @@ class TestAufloesung:
         assert p.lastschrifteinzug == 1
 
     def test_ueberweiser_ohne_lastschrift_und_ohne_mandatsfallback(self):
-        # Überweiser mit IBAN: KEIN Lastschrift-Kennzeichen (Feld 36) und keine aus der
-        # Mitgliedsnummer abgeleitete Mandatsreferenz.
+        # Überweiser mit IBAN: Feld 36 = 0 (hmd schaltet die Lastschrift ab, #213) und
+        # keine aus der Mitgliedsnummer abgeleitete Mandatsreferenz.
         svc, _ = _service(neu=[_row(zahlungsart='ueberweisung', sepa_mandatsref=None,
                                     sepa_mandatsdatum=None)])
         p = svc.vorschau()['forderungen'][0]
-        assert p.lastschrifteinzug is None
+        assert p.lastschrifteinzug == 0
+        assert ff.render_zeile(p).split(';')[36] == '0'
         assert p.mandatsref is None
         assert p.mandatsdatum is None
 
     def test_ueberweiser_behaelt_echtes_gespeichertes_mandat(self):
-        # Ein real gespeichertes Mandat bleibt erhalten, aber ohne Lastschrift-Kennzeichen.
-        svc, _ = _service(neu=[_row(zahlungsart='ueberweisung', sepa_mandatsref='ECHT-7')])
+        # Ein real gespeichertes Mandat bleibt erhalten, die Lastschrift ist aber aus.
+        svc, _ = _service(neu=[_row(zahlungsart='sonstiges', sepa_mandatsref='ECHT-7')])
         p = svc.vorschau()['forderungen'][0]
         assert p.mandatsref == 'ECHT-7'
-        assert p.lastschrifteinzug is None
+        assert p.lastschrifteinzug == 0
+
+    def test_ohne_zahlungsart_bleibt_feld_36_leer(self):
+        # Nicht gesetzte Zahlungsart: Die App weiß nichts Belastbares (der Dialog zeigt
+        # sie als Lastschrift) → leer lassen, hmd ändert dann nichts.
+        for leer in ('', None, '  '):
+            svc, _ = _service(neu=[_row(zahlungsart=leer)])
+            p = svc.vorschau()['forderungen'][0]
+            assert p.lastschrifteinzug is None
+            assert ff.render_zeile(p).split(';')[36] == ''
 
     def test_mailadresse_wird_uebernommen(self):
         svc, _ = _service(neu=[_row(email='kontakt@example.org')])
@@ -629,6 +643,12 @@ class TestAbteilungUmbuchung:
         assert ein.gegenkonto == gegen.gegenkonto == '4000'
         assert ein.betrag == gegen.betrag == 30.0
         assert ein.belegnummer == gegen.belegnummer == 'Beitrag-26Q4'
+
+    def test_umbuchungspaar_eines_ueberweisers_ohne_feld_36(self):
+        # Reine Kostenstellen-Umbuchung: auch für Überweiser keine 0 – die Zeilen
+        # sagen nichts über den Einzug aus.
+        svc, _ = _service(neu=[_abt_row(quelle_id=1, zahlungsart='ueberweisung')])
+        assert [p.lastschrifteinzug for p in svc.vorschau()['forderungen']] == [None, None]
 
     def test_export_rendert_zwei_zeilen_mit_getauschter_kostenstelle(self):
         svc, stub = _service(neu=[_abt_row(quelle_id=1)])
