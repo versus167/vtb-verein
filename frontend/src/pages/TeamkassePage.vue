@@ -170,6 +170,14 @@
                 :class="Number(deckel.mein_saldo) < 0 ? 'text-negative' : 'text-positive'">
                 {{ fmtEuro(deckel.mein_saldo) }}
               </div>
+              <!-- Meine Liga aus der Tabelle; Tipp führt zur Tabelle -->
+              <div v-if="meinePlatzierung" role="button" tabindex="0"
+                class="tt-meine-liga text-caption cursor-pointer row items-center justify-center"
+                :class="meinePlatzierung.zone.key === 'abstieg' ? 'text-negative' : 'text-grey'"
+                @click="tab = 'salden'" @keydown.enter="tab = 'salden'">
+                <q-icon :name="meinePlatzierung.zone.icon" size="16px" class="q-mr-xs" />
+                Platz {{ meinePlatzierung.platz }} · {{ meinePlatzierung.zone.titel }}
+              </div>
             </q-card>
           </div>
         </div>
@@ -1342,6 +1350,18 @@ const tabellenZonen = computed(() => {
     .filter(z => z.eintraege.length)
 })
 
+// Eigener Platz samt Zone für die Gesamtsaldo-Kachel am Tresen. Null für wen
+// nicht in der Tabelle steht (kein Kader-Mitglied, Zahlungsempfänger/Bank).
+const meinePlatzierung = computed(() => {
+  const id = deckel.value?.mein_mitglied_id
+  if (id == null) return null
+  for (const zone of tabellenZonen.value) {
+    const eintrag = zone.eintraege.find(s => s.mitglied_id === id)
+    if (eintrag) return { platz: eintrag.platz, zone }
+  }
+  return null
+})
+
 // Beitrag „aktiv" = Kader-Mitglied ohne Befreiung (Opt-out). Der Sammellauf bucht
 // den Monatsbeitrag am Monatsersten für genau diese Mitglieder.
 const befreitSet = computed(() => new Set(befreiungen.value.map(b => b.mitglied_id)))
@@ -1848,7 +1868,8 @@ async function restoreImAusschnitt(buchung) {
 
 async function loadTabDaten() {
   if (!deckel.value) return
-  if (tab.value === 'tresen') await loadMeineBuchungen()
+  // Salden auch am Tresen: daraus kommt „Platz · Liga" in der Gesamtsaldo-Kachel.
+  if (tab.value === 'tresen') await Promise.all([loadMeineBuchungen(), loadSalden()])
   else if (tab.value === 'salden') await loadSalden()
   else if (tab.value === 'katalog') {
     await Promise.all([loadTermine(), loadKader()])
@@ -2688,6 +2709,12 @@ body.body--dark .tt-artikel-row + .tt-artikel-row {
   padding-right: 8px;
   color: inherit;
   font-variant-numeric: tabular-nums;
+}
+
+// „Platz · Liga" unter dem Gesamtsaldo: zeigt, dass es zur Tabelle geht.
+.tt-meine-liga {
+  margin-top: 2px;
+  &:hover, &:focus-visible { text-decoration: underline; }
 }
 
 // ── Buchungsmatrix (#167) ────────────────────────────────────────────────────
