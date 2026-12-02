@@ -580,6 +580,27 @@ def schloss_logs(schloss_id: int, user: CurrentUser, db: DB):
     }
 
 
+@router.get("/schloesser/{schloss_id}/akku-verlauf")
+def schloss_akku_verlauf(schloss_id: int, user: CurrentUser, db: DB, tage: int = 365):
+    """Entwicklung des Akkustands, damit man den nächsten Batteriewechsel kommen sieht,
+    bevor das Akku-Ticket ihn meldet. Technikwert ohne Personenbezug – deshalb wie der
+    aktuelle Akkustand schon mit dem Lese-Recht je Schloss (Scope) sichtbar. Quelle ist
+    die History, deshalb reicht der Verlauf höchstens ein Jahr zurück."""
+    _require(user, Permission.SCHLIESSANLAGE_READ, "Schließanlage lesen")
+    schloss = db.tuer_schloesser.get(schloss_id)
+    if not schloss:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schloss nicht gefunden")
+    if not darf_schloss(user, schloss, Permission.SCHLIESSANLAGE_READ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Keine Berechtigung für dieses Schloss")
+    tage = min(max(tage, 1), 365)
+    return {
+        "tage": tage,
+        "schwelle": db.schliessanlage_einstellungen.get().akku_ticket_schwelle,
+        "punkte": db.tuer_schloesser.akku_verlauf(schloss_id, tage=tage),
+    }
+
+
 @router.put("/schloesser/{schloss_id}")
 def schloss_update(schloss_id: int, data: SchlossUpdateIn, user: CurrentUser, db: DB):
     """Stammdaten (Name/Standort/Abteilung/Notiz/aktiv) – reine DB-Pflege."""

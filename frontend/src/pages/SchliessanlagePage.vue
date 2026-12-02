@@ -595,6 +595,11 @@
             </div>
           </div>
 
+          <!-- Akku-Entwicklung (bis 12 Monate): sieht man den nächsten Wechsel kommen.
+               Externe Schlösser melden keinen Akkustand. -->
+          <AkkuVerlauf v-if="schlossDetail.schloss && !istExtern(schlossDetail.schloss)"
+            :schloss-id="schlossDetail.schloss.id" class="q-mb-md" />
+
           <!-- Externes Schloss: alles, was über die Cloud liefe (Anlernen, App-Öffnung,
                Credential-Mirror), gibt es dort nicht – statt leerer Listen ein klarer Satz. -->
           <q-banner v-if="istExtern(schlossDetail.schloss)" dense rounded class="schl-extern-hinweis">
@@ -1361,6 +1366,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { useQuasar } from 'quasar'
 import { usePageRefresh } from 'src/composables/useRefresh'
 import { api } from 'src/boot/axios'
+import AkkuVerlauf from 'src/components/AkkuVerlauf.vue'
 
 defineOptions({ name: 'SchliessanlagePage' })
 

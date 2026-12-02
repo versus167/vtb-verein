@@ -221,6 +221,58 @@ class TuerSchlossRepository(BaseRepository):
                 (ticket_id, schloss_id),
             )
 
+    def akku_verlauf(self, schloss_id: int, *, tage: int = 365) -> list[dict]:
+        """Verlauf des Akkustands, rekonstruiert aus `tuer_schloss_history`.
+
+        Eine eigene Akku-Tabelle gibt es nicht: Der Inventar-Sync schreibt nur bei einer
+        Änderung (No-Op-Schutz in `upsert_inventory`), und jede geschriebene Version landet
+        per Audit-Trigger in der History. Dort stehen aber auch alle anderen Versionen
+        (Sync-Cursor, Stammdaten, Gateway), deshalb zählen nur Zeilen, in denen sich
+        Ladestand oder Messzeitpunkt gegenüber der Vorversion geändert haben.
+
+        Damit die Kurve am Fensteranfang nicht leer beginnt, kommt der letzte Messpunkt
+        VOR dem Fenster als Ausgangswert mit. Weiter als die History reicht es nicht – die
+        räumt der Prune nach `DEFAULT_HISTORY_RETENTION_DAYS` (365 Tage) ab.
+        """
+        with self.cursor() as cur:
+            cur.execute(
+                """
+                WITH h AS (
+                    SELECT version, akku_prozent, akku_stand_at,
+                           COALESCE(updated_at, created_at) AS erfasst_at,
+                           LAG(akku_prozent)  OVER w AS vor_prozent,
+                           LAG(akku_stand_at) OVER w AS vor_stand_at
+                    FROM tuer_schloss_history
+                    WHERE id = %s
+                    WINDOW w AS (ORDER BY version)
+                ), messpunkte AS (
+                    SELECT version, akku_prozent, akku_stand_at, erfasst_at
+                    FROM h
+                    WHERE akku_prozent IS NOT NULL
+                      AND (akku_prozent IS DISTINCT FROM vor_prozent
+                           OR akku_stand_at IS DISTINCT FROM vor_stand_at)
+                ), grenze AS (
+                    SELECT now() - make_interval(days => %s) AS ab
+                )
+                SELECT m.akku_prozent AS prozent, m.akku_stand_at AS gemessen_at,
+                       m.erfasst_at
+                FROM messpunkte m, grenze g
+                WHERE m.erfasst_at >= g.ab
+                   OR m.version = (SELECT MAX(version) FROM messpunkte, grenze
+                                   WHERE erfasst_at < grenze.ab)
+                ORDER BY m.version
+                """,
+                (schloss_id, tage),
+            )
+            return [
+                {
+                    "prozent": r["prozent"],
+                    "gemessen_at": r["gemessen_at"],
+                    "erfasst_at": r["erfasst_at"].isoformat() if r["erfasst_at"] else None,
+                }
+                for r in cur.fetchall()
+            ]
+
     def soft_delete(self, id: int, deleted_by: str) -> bool:
         with self.cursor() as cur:
             cur.execute(
