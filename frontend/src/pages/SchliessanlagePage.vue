@@ -1182,7 +1182,7 @@
 
     <!-- ====================== Rechtegruppe (Detail) ====================== -->
     <q-dialog v-model="gruppeDialog" :maximized="$q.screen.lt.sm">
-      <q-card class="schl-dialog column" :style="$q.screen.lt.sm ? 'width:100%' : 'min-width:520px;max-width:640px'">
+      <q-card class="schl-dialog column no-wrap" :style="$q.screen.lt.sm ? 'width:100%' : 'min-width:520px;max-width:640px'">
         <q-card-section class="row items-center no-wrap">
           <div class="schl-icon schl-icon--klein"><q-icon name="workspaces" size="20px" /></div>
           <div class="col q-ml-sm" style="min-width: 0">
