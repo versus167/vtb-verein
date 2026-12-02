@@ -1086,6 +1086,18 @@
               </q-list>
             </div>
 
+            <q-banner v-if="importVorschau.zeilen && !importVorschau.schloesser.length"
+              dense rounded class="vtb-warnung q-mt-md">
+              <template #avatar><q-icon name="report_problem" size="20px" /></template>
+              Dieser Export enthält keine Zutritte – nur Zustandsmeldungen des Schlosses
+              ({{ importUebersprungenText }}). Bitte in der App des Schlosses erneut
+              exportieren, mit allen Eintragstypen oder „Karte entsperren“.
+            </q-banner>
+            <q-banner v-else-if="importVorschau.uebersprungen" dense rounded class="bg-blue-1 text-blue-10 q-mt-md">
+              <template #avatar><q-icon name="filter_alt" size="20px" /></template>
+              {{ importVorschau.uebersprungen }} Zeilen sind kein Zutritt und werden
+              übersprungen: {{ importUebersprungenText }}.
+            </q-banner>
             <q-banner v-if="importVorschau.ohne_zuordnung" dense rounded class="vtb-warnung q-mt-md">
               <template #avatar><q-icon name="help_outline" size="20px" /></template>
               {{ importVorschau.ohne_zuordnung }} Zeilen lassen sich keinem Chip zuordnen.
@@ -1824,6 +1836,10 @@ async function doSync() {
 const importDialog = ref(false)
 const importDatei = ref(null)
 const importVorschau = ref(null)
+// „Sperrstatus 217×, …" – welche Typen der Import als Nicht-Zutritt aussortiert.
+const importUebersprungenText = computed(() =>
+  (importVorschau.value?.uebersprungen_typen || [])
+    .map(t => `${t.typ} ${t.anzahl}×`).join(', '))
 const importError = ref('')
 const importLoading = ref(false)
 const importCommitLaeuft = ref(false)

@@ -63,8 +63,9 @@ ALARM_RECORD_TYPES = frozenset({44, 48})
 # Bewusst eine Positivliste: Verriegeln (11, 33–36, 47), Türmagnet (30/31), Parksperre
 # (2, 5, 6), Auto-Lock (45) und Alarme (44/48) sind keine Öffnungen und würden die
 # Rangliste sonst verfälschen. Unbekannte Codes zählen nicht mit; Zeilen aus einer
-# Fremdanlage ohne erkannten Typ (record_type IS NULL, quelle='extern') schon – dort
-# protokolliert die Anlage ausschließlich Öffnungen.
+# Fremdanlage ohne erkannten Typ (record_type IS NULL, quelle='extern') schon – das
+# betrifft nur Altbestand: Seit der Import Nicht-Öffnungen aussortiert
+# (`extern_ist_oeffnung`), schreibt er solche Zeilen nicht mehr.
 OEFFNUNG_RECORD_TYPES = frozenset({1, 3, 4, 7, 8, 9, 10, 12, 29, 32, 37, 46})
 
 # recordType-Codes einer Gateway-Fernöffnung (v3/lock/unlock). Öffnungen über UNSERE App
@@ -105,6 +106,15 @@ def extern_record_type(unlock_type: Optional[str]) -> Optional[int]:
         if stichwort in text:
             return code
     return None
+
+
+def extern_ist_oeffnung(unlock_type: Optional[str]) -> bool:
+    """Ist eine Zeile des Fremd-Exports ein Öffnen? Positivliste über den recordType:
+    Die Anlage exportiert je nach Filter auch Zustandsmeldungen ('Sperrstatus' –
+    ohne Konto, ohne Chip), und die dürfen nicht als Zutritt im Protokoll landen.
+    Ein unbekannter Typ zählt deshalb NICHT als Öffnung; der Import-Bericht nennt
+    ihn mit Anzahl, damit eine echte neue Öffnungsart auffällt und ergänzt wird."""
+    return extern_record_type(unlock_type) in OEFFNUNG_RECORD_TYPES
 
 
 # Credential-Typen am Schloss (read-only Inventar, 1:1 aus der Cloud gespiegelt).
