@@ -11,13 +11,19 @@ Der Import führt diese Zeilen in denselben `tuer_zutritt_log` wie die Cloud-Log
 (`quelle='extern'`), damit Auswertung und Anzeige nicht zwei Welten kennen müssen:
 Schloss-Protokoll, Chip-Nutzung und „Mein Zugang" funktionieren unverändert.
 
-Drei Eigenheiten gegenüber dem Cloud-Sync:
+Vier Eigenheiten gegenüber dem Cloud-Sync:
 - **Kein recordId.** Dedupliziert wird über Schloss + Zeitpunkt + Konto; derselbe
   Export lässt sich deshalb gefahrlos erneut einlesen (auch überlappende Zeiträume).
 - **Kein Personenbezug in der Quelle.** Das Konto ('Chip8', 'Marko1') wird über
   `SchluesselChip.externe_kennung` → Bezeichnung → Kartennummer auf einen Chip und
   darüber auf ein Mitglied aufgelöst. Was nicht trifft, steht im Bericht und wird
   nachgezogen, sobald jemand die Kennung am Chip pflegt (`resolve_extern_konto`).
+  Platzhalter der Anlage ('lock record' = „kein Konto bekannt") gelten als leer –
+  sonst ließe sich ein Chip auf den Platzhalter taufen und bekäme alle diese Zeilen.
+- **Nicht jede Zeile ist ein Zutritt.** Je nach Filter exportiert die Anlage auch
+  Zustandsmeldungen ('lock record,Sperrstatus,…'). Übernommen werden nur Zeilen, deren
+  Typ als Öffnung erkannt wird (`extern_ist_oeffnung`); der Rest wird übersprungen und
+  im Bericht je Typ gezählt, damit eine unbekannte echte Öffnungsart auffällt.
 - **Naive Ortszeit.** Die Anlage schreibt Ortszeit ohne Zeitzone; gespeichert wird
   wie überall UTC-ISO. In der doppelten Stunde der Zeitumstellung gilt die Sommerzeit
   (`fold=0`) — raten wäre hier schlimmer als eine Stunde Unschärfe einmal im Jahr.
@@ -34,7 +40,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from app.models.schliessanlage import (
-    TuerZutrittLog, extern_record_type, record_type_label,
+    TuerZutrittLog, extern_ist_oeffnung, extern_record_type, record_type_label,
 )
 from app.services.import_common import KODIERUNGEN, clean
 
@@ -63,6 +69,10 @@ _ZEIT_FORMATE = (
 
 # Trenner-Kandidaten in der Reihenfolge, in der bei Gleichstand entschieden wird.
 _TRENNER = (',', ';', '\t')
+
+# Kontonamen, mit denen die Anlage „kein Konto bekannt" schreibt (normalisiert: klein).
+# Sie identifizieren niemanden und werden wie ein leeres Konto behandelt.
+_PLATZHALTER_KONTEN = frozenset({'lock record'})
 
 # So viele unlesbare Zeilen werden im Bericht namentlich genannt – der Rest nur gezählt.
 _MAX_FEHLER = 20
@@ -120,6 +130,9 @@ class ImportBericht:
     neu: int = 0
     doppelt: int = 0
     ohne_zuordnung: int = 0          # Zeilen, deren Konto keinen Chip trifft
+    uebersprungen: int = 0           # Zeilen, die kein Zutritt sind (z. B. 'Sperrstatus')
+    # Je übersprungenem 'Unlock Type': {'typ': …, 'anzahl': …}, häufigster zuerst.
+    uebersprungen_typen: list[dict] = field(default_factory=list)
     nachgezogen: int = 0             # früher importierte Zeilen, jetzt zugeordnet
     schloesser: list[SchlossBericht] = field(default_factory=list)
     fehler: list[str] = field(default_factory=list)
@@ -131,6 +144,8 @@ class ImportBericht:
                  f"{self.doppelt} bereits vorhanden"]
         if self.ohne_zuordnung:
             teile.append(f"{self.ohne_zuordnung} ohne Chip-Zuordnung")
+        if self.uebersprungen:
+            teile.append(f"{self.uebersprungen} übersprungen (kein Zutritt)")
         if self.fehler_gesamt:
             teile.append(f"{self.fehler_gesamt} unlesbar")
         return ", ".join(teile)
@@ -206,6 +221,8 @@ def parse(daten: bytes) -> tuple[list[Zeile], list[str]]:
     fehler: list[str] = []
     for nr, roh in enumerate(leser, start=2):          # 1 = Kopfzeile
         konto = clean(roh.get(spalten['konto']))
+        if konto.lower() in _PLATZHALTER_KONTEN:
+            konto = ''                                  # Original bleibt in `roh`
         schloss = clean(roh.get(spalten['schloss']))
         zeitpunkt = zeitpunkt_zu_iso(roh.get(spalten['zeit']) or '')
         if not schloss or not zeitpunkt:
@@ -238,10 +255,10 @@ def _log_zeile(z: Zeile, schloss_id: int, chip) -> TuerZutrittLog:
         schloss_id=schloss_id,
         extern_konto=z.konto or None,
         record_type=record_type,
-        # Originaltext der Anlage, wenn wir ihn nicht auf einen recordType abbilden
-        # können – lieber die fremde Bezeichnung zeigen als ein nichtssagendes '-'.
-        methode=record_type_label(record_type) if record_type else (z.typ or None),
-        erfolg=True,                 # der Export listet ausschließlich Öffnungen
+        # Nur erkannte Öffnungen kommen hier an, der recordType ist also immer bekannt;
+        # der Originaltext der Anlage bleibt in `raw`.
+        methode=record_type_label(record_type),
+        erfolg=True,                 # nur erkannte Öffnungen kommen hier an
         key_name=z.konto or None,    # Anzeige-Rückfall, solange kein Chip zugeordnet ist
         chip_id=chip.id if chip else None,
         mitglied_id=chip.mitglied_id if chip else None,
@@ -254,9 +271,23 @@ def _log_zeile(z: Zeile, schloss_id: int, chip) -> TuerZutrittLog:
 def run_import(db, daten: bytes, *, commit: bool = False,
                actor: str = 'SYSTEM') -> ImportBericht:
     """Fremd-Export einlesen; ohne `commit` reine Vorschau (schreibt nichts)."""
-    zeilen, fehler = parse(daten)
-    bericht = ImportBericht(commit=commit, zeilen=len(zeilen),
+    gelesen, fehler = parse(daten)
+    bericht = ImportBericht(commit=commit, zeilen=len(gelesen),
                             fehler=fehler[:_MAX_FEHLER], fehler_gesamt=len(fehler))
+
+    # Nur Öffnungen sind Zutritte. Ein Schloss, das in der Datei ausschließlich mit
+    # übersprungenen Zeilen vorkommt, wird deshalb auch nicht angelegt.
+    zeilen = [z for z in gelesen if extern_ist_oeffnung(z.typ)]
+    uebersprungen: dict[str, int] = {}
+    for z in gelesen:
+        if not extern_ist_oeffnung(z.typ):
+            uebersprungen[z.typ] = uebersprungen.get(z.typ, 0) + 1
+    bericht.uebersprungen = len(gelesen) - len(zeilen)
+    bericht.uebersprungen_typen = [
+        {'typ': typ or '(ohne Typ)', 'anzahl': anzahl}
+        for typ, anzahl in sorted(uebersprungen.items(),
+                                  key=lambda t: (-t[1], t[0].lower()))
+    ]
 
     # Konto → Chip einmal je Konto auflösen (der Export wiederholt sie tausendfach).
     chips: dict[str, object] = {}

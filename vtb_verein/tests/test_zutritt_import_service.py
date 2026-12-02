@@ -6,11 +6,13 @@ Geprüft (ohne DB/Netz, Fakes für die drei Repos):
 - Auflösung Konto → Chip über externe_kennung > Bezeichnung > Kartennummer.
 - Vorschau schreibt nichts; der Lauf legt das Schloss an und ist idempotent.
 - Nachzieh-Lauf ordnet früher importierte Zeilen einem neu gepflegten Chip zu.
+- Nur Öffnungen werden Zutritte: 'Sperrstatus' & Co. werden übersprungen und gezählt,
+  der Platzhalter 'lock record' identifiziert niemanden.
 """
 import pytest
 
 from app.models.schliessanlage import (
-    SchluesselChip, TuerSchloss, QUELLE_EXTERN, extern_record_type,
+    SchluesselChip, TuerSchloss, QUELLE_EXTERN, extern_ist_oeffnung, extern_record_type,
 )
 from app.services.zutritt_import_service import (
     ImportFehler, parse, run_import, zeitpunkt_zu_iso,
@@ -230,3 +232,65 @@ def test_mehrere_schloesser_in_einer_datei():
     bericht = run_import(db, daten, commit=True)
     assert [s.name for s in bericht.schloesser] == ['Tor Einfahrt', 'Tor Hinten']
     assert len(db.tuer_schloesser.schloesser) == 2
+
+
+# --- Nur Öffnungen sind Zutritte --------------------------------------------
+# So sah ein echter Export aus, bei dem in der App ein Filter auf Zustandsmeldungen
+# stand: 217 Zeilen, kein einziger Chip – und alle wären als Zutritt gezählt worden.
+NUR_STATUS = (
+    "Unlock Account,Unlock Type, Lock Name,Unlock Time\n"
+    "lock record,Sperrstatus,Tor Einfahrt,2026-08-07 19:54:50\n"
+    "lock record,Sperrstatus,Tor Einfahrt,2026-08-07 19:56:15\n"
+).encode()
+
+
+def test_unlock_type_oeffnung_ist_positivliste():
+    assert extern_ist_oeffnung('Karte entsperren') is True
+    assert extern_ist_oeffnung('Sperrstatus') is False
+    assert extern_ist_oeffnung('Irgendwas Neues') is False     # unbekannt ≠ Öffnung
+    assert extern_ist_oeffnung('') is False
+
+
+def test_export_nur_mit_sperrstatus_importiert_nichts():
+    db = FakeDB()
+    bericht = run_import(db, NUR_STATUS, commit=True)
+    assert bericht.zeilen == 2 and bericht.neu == 0
+    assert bericht.uebersprungen == 2
+    assert bericht.uebersprungen_typen == [{'typ': 'Sperrstatus', 'anzahl': 2}]
+    assert bericht.ohne_zuordnung == 0          # nicht „217 ohne Chip", sondern kein Zutritt
+    assert db.tuer_zutritt_logs.rows == []
+    assert db.tuer_schloesser.schloesser == []  # kein Schloss nur aus Statusmeldungen
+    assert bericht.schloesser == []
+    assert "2 übersprungen (kein Zutritt)" in bericht.zusammenfassung
+
+
+def test_gemischter_export_uebernimmt_nur_oeffnungen():
+    daten = CSV + (
+        "lock record,Sperrstatus,Tor Einfahrt,2026-08-11 08:00:00\n"
+        "Chip8,Etwas Unbekanntes,Tor Einfahrt,2026-08-11 09:00:00\n"
+    ).encode()
+    db = FakeDB()
+    bericht = run_import(db, daten, commit=True)
+    assert bericht.zeilen == 5 and bericht.neu == 3 and bericht.uebersprungen == 2
+    assert {t['typ'] for t in bericht.uebersprungen_typen} == {'Sperrstatus', 'Etwas Unbekanntes'}
+    assert len(db.tuer_zutritt_logs.rows) == 3
+    assert all(r.record_type == 7 for r in db.tuer_zutritt_logs.rows)
+    # Status-Snapshot zeigt auf die jüngste ÖFFNUNG, nicht auf die Statusmeldung
+    assert db.tuer_schloesser.events == [(10, '2026-08-10T15:53:12+00:00', 7)]
+    assert bericht.schloesser[0].bis == '2026-08-10T15:53:12+00:00'
+
+
+def test_platzhalter_konto_identifiziert_niemanden():
+    """Wer einen Chip auf 'lock record' tauft, darf nicht alle namenlosen Öffnungen
+    zugeschrieben bekommen."""
+    daten = (b"Unlock Account,Unlock Type, Lock Name,Unlock Time\n"
+             b"lock record,Karte entsperren,Tor Einfahrt,2026-08-10 17:47:05\n"
+             b"Lock Record,Karte entsperren,Tor Einfahrt,2026-08-10 17:48:05\n")
+    db = FakeDB(chips=[SchluesselChip(id=1, kartennummer='1', externe_kennung='lock record')])
+    bericht = run_import(db, daten, commit=True)
+    assert [r.extern_konto for r in db.tuer_zutritt_logs.rows] == [None, None]
+    assert all(r.chip_id is None for r in db.tuer_zutritt_logs.rows)
+    assert [r.raw['Unlock Account'] for r in db.tuer_zutritt_logs.rows] == [
+        'lock record', 'Lock Record']                  # Original bleibt erhalten
+    assert [(k.konto, k.anzahl) for k in bericht.schloesser[0].konten] == [('', 2)]
+    assert bericht.ohne_zuordnung == 2
