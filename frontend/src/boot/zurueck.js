@@ -21,6 +21,11 @@ import { boot } from 'quasar/wrappers'
 //   * Schließt ein Dialog anders (Button, ESC, Backdrop), räumen wir seinen
 //     Eintrag per history.back() selbst weg — sonst müsste man einmal ins Leere
 //     zurückdrücken.
+//   * Das popstate dieses eigenen back() schließt nichts. Es kommt asynchron an,
+//     und wer von einem Dialog direkt in den nächsten wechselt (Termin →
+//     „Ab hier die Serie bearbeiten"), hat den neuen bis dahin schon offen —
+//     nach der Tiefen-Regel würde er sofort wieder zugehen. Stattdessen ziehen
+//     wir dann nur seinen Eintrag nach.
 //
 // Angehängt wird das per globalem Mixin an QDialog statt über Quasars
 // History-Plugin: Dessen Modul ist privat und liegt im Dev-Server (dort ohne
@@ -48,12 +53,19 @@ const OFFEN_KEY = Symbol('vtb-zurueck')
 // Offene Dialoge, oberster zuletzt.
 const stapel = []
 
+// Eigene history.back()-Aufrufe, deren popstate noch aussteht.
+let eigeneRuecksprunge = 0
+
 function tiefeImVerlauf() {
   return window.history.state?.vtbOverlay ?? 0
 }
 
 function eintragen(eintrag) {
   stapel.push(eintrag)
+  verlaufEintragen(stapel.length)
+}
+
+function verlaufEintragen(tiefe) {
   const alt = window.history.state ?? {}
   // Zustand des Routers mitnehmen (position/scroll), damit vue-router beim
   // Zurückspringen weiter saubere Deltas rechnet. Kein zweites Argument für
@@ -64,7 +76,7 @@ function eintragen(eintrag) {
       back: alt.current ?? null,
       forward: null,
       position: (alt.position ?? 0) + 1,
-      vtbOverlay: stapel.length,
+      vtbOverlay: tiefe,
     },
     '',
   )
@@ -77,10 +89,20 @@ function austragen(eintrag) {
   // Nur zurückspringen, wenn oben auch wirklich noch ein eigener Eintrag liegt.
   // Beim Routenwechsel schließt Quasar offene Dialoge selbst — ein back() würde
   // dann die gerade begonnene Navigation wieder zurücknehmen.
-  if (tiefeImVerlauf() > stapel.length) window.history.back()
+  if (tiefeImVerlauf() > stapel.length) {
+    eigeneRuecksprunge++
+    window.history.back()
+  }
 }
 
 function beiPopstate() {
+  if (eigeneRuecksprunge > 0) {
+    eigeneRuecksprunge--
+    // Unser eigenes Aufräumen, keine Zurück-Geste: Nichts schließen, nur für
+    // inzwischen geöffnete Dialoge die Einträge wieder obenauf legen.
+    while (tiefeImVerlauf() < stapel.length) verlaufEintragen(tiefeImVerlauf() + 1)
+    return
+  }
   const tiefe = tiefeImVerlauf()
   // pop() vor hide(): Das Schließen löst den modelValue-Watcher aus, der sonst
   // seinerseits ein history.back() auslösen würde.
