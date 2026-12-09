@@ -93,8 +93,15 @@ def _termin(**kw):
 
 def _db(kader='mitglied', wart=False):
     """Stub-DB: `kader` ist die Kader-Stufe des Users (None|'mitglied'|'verwalten'),
-    `wart` die Wart-ACL. Tests überschreiben einzelne Methoden direkt."""
+    `wart` die Wart-ACL. Tests überschreiben einzelne Methoden direkt.
+    `db.clubdeckel_meldungen.vorgemerkt` sammelt die Fremdbuchungs-Vormerkungen."""
+    meldungen = SimpleNamespace(vorgemerkt=[])
+    meldungen.vormerken = lambda aktion, akteur, akteur_user_id, buchung_ids=(), \
+        paar_refs=(): meldungen.vorgemerkt.append(
+            {'aktion': aktion, 'akteur': akteur, 'akteur_user_id': akteur_user_id,
+             'buchung_ids': list(buchung_ids), 'paar_refs': list(paar_refs)}) or 1
     return SimpleNamespace(
+        clubdeckel_meldungen=meldungen,
         clubdeckel=SimpleNamespace(
             get=lambda did: _deckel(id=did),
             get_by_mannschaft=lambda mid: None,
@@ -170,8 +177,8 @@ def _db(kader='mitglied', wart=False):
             create_einkauf=lambda *a: _buchung(typ='einkauf', betrag=Decimal('20')),
             create_an_verkauf=lambda *a, **k: 'refAV',
             buche_faellige_beitraege=lambda *a, **k: 0,
-            buche_event=lambda *a, **k: 4,
-            storno_event=lambda *a: 4,
+            buche_event_ids=lambda *a, **k: [61, 62, 63, 64],
+            storno_event_ids=lambda *a: [61, 62, 63, 64],
             storno=lambda *a: True,
             restore=lambda *a, **k: True,
             salden=lambda did: [],
@@ -1632,9 +1639,9 @@ def test_buchen_reicht_event_daten_durch():
     db = _db(wart=True)
     db.clubdeckel_events.get = lambda eid: _event(id=eid, fuer_mitglied_id=11)
     gesehen = {}
-    db.clubdeckel_buchungen.buche_event = lambda did, man, eid, name, betrag, fuer, by: (
+    db.clubdeckel_buchungen.buche_event_ids = lambda did, man, eid, name, betrag, fuer, by: (
         gesehen.update(did=did, man=man, eid=eid, name=name, betrag=betrag, fuer=fuer)
-        or 4)
+        or [61, 62, 63, 64])
     ergebnis = api.buche_event(7, 41, _USER, db)
     assert ergebnis['gebucht'] == 4
     assert gesehen == {'did': 7, 'man': 3, 'eid': 41,
@@ -1676,3 +1683,79 @@ def test_opt_out_setzen_braucht_wart():
     with pytest.raises(HTTPException) as exc:
         api.set_event_opt_out(7, 11, _USER, _db())
     assert exc.value.status_code == 403
+
+
+# ------------------------------------------------- Meldung von Fremdbuchungen
+# Die API merkt jede Buchung vor; WER davon eine Nachricht bekommt (nicht der
+# Auslöser, nur Konten mit Benutzer, Paare ganz), entscheidet das Repository –
+# geprüft in test_clubdeckel_meldung_integration.
+def _vorgemerkt(db):
+    return [(v['aktion'], v['buchung_ids'], v['paar_refs'])
+            for v in db.clubdeckel_meldungen.vorgemerkt]
+
+
+def test_konsum_des_warts_fuer_andere_wird_vorgemerkt():
+    db = _db(wart=True)
+    api.buche_konsum(7, api.KonsumCreate(artikel_id=21, mitglied_id=12), _USER, db)
+    assert _vorgemerkt(db) == [('gebucht', [100], [])]
+    v = db.clubdeckel_meldungen.vorgemerkt[0]
+    assert (v['akteur'], v['akteur_user_id']) == ('spieler', 5)
+
+
+def test_zahlung_wird_als_paar_vorgemerkt():
+    db = _db(wart=True)
+    api.buche_zahlung(7, api.ZahlungCreate(von_mitglied_id=11, an_mitglied_id=12,
+                                           betrag=2.0), _USER, db)
+    assert _vorgemerkt(db) == [('gebucht', [], ['ref123'])]
+
+
+def test_an_verkauf_gegen_team_merkt_die_einzelzeile_vor():
+    db = _db(wart=True)
+    db.clubdeckel_buchungen.create_an_verkauf = lambda *a, **k: 321
+    api.buche_an_verkauf(7, api.AnVerkaufCreate(mitglied_id=11, betrag=5.0), _USER, db)
+    assert _vorgemerkt(db) == [('gebucht', [321], [])]
+
+
+def test_an_verkauf_gegen_mitglied_merkt_das_paar_vor():
+    db = _db(wart=True)
+    api.buche_an_verkauf(7, api.AnVerkaufCreate(mitglied_id=11, gegen_mitglied_id=12,
+                                                betrag=5.0), _USER, db)
+    assert _vorgemerkt(db) == [('gebucht', [], ['refAV'])]
+
+
+def test_sammlung_buchen_und_stornieren_wird_vorgemerkt():
+    db = _db(wart=True)
+    api.buche_event(7, 41, _USER, db)
+    api.storno_event(7, 41, _USER, db)
+    assert _vorgemerkt(db) == [('gebucht', [61, 62, 63, 64], []),
+                               ('storniert', [61, 62, 63, 64], [])]
+
+
+def test_storno_restore_und_undo_werden_vorgemerkt():
+    db = _db(wart=True)
+    db.clubdeckel_buchungen.get = lambda bid, include_deleted=False: _buchung(
+        id=bid, deleted_at='2026-12-01' if include_deleted else None)
+    api.storno_buchung(7, 100, _USER, db)
+    api.restore_buchung(7, 100, _USER, db)
+    api.undo_konsum(7, 21, _USER, db, mitglied_id=12)
+    assert _vorgemerkt(db) == [('storniert', [100], []),
+                               ('wiederhergestellt', [100], []),
+                               ('storniert', [100], [])]
+
+
+def test_wirkungsloses_storno_merkt_nichts_vor():
+    db = _db(wart=True)
+    db.clubdeckel_buchungen.storno = lambda *a: False
+    api.storno_buchung(7, 100, _USER, db)
+    assert _vorgemerkt(db) == []
+
+
+def test_fehler_beim_vormerken_bricht_die_buchung_nicht_ab():
+    db = _db(wart=True)
+
+    def kaputt(*a, **k):
+        raise RuntimeError("DB weg")
+    db.clubdeckel_meldungen.vormerken = kaputt
+    ergebnis = api.buche_konsum(7, api.KonsumCreate(artikel_id=21, mitglied_id=12),
+                                _USER, db)
+    assert ergebnis['id'] == 100

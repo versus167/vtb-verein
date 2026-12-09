@@ -25,12 +25,20 @@ Geschenk"): Der Wart legt sie an und bucht sie auf Knopfdruck gegen den Club.
 Außen vor bleiben das Mitglied, für das gesammelt wird, und wer generell nicht
 mitmacht (Opt-out an der Mitgliederliste, gilt für alle Sammlungen des Deckels).
 
+Fremdbuchungen: Bucht jemand auf ein Konto, das nicht seins ist (Wart am Tresen,
+Zahlung, An-/Verkauf, Sammlung, Storno/Wiederherstellung), merkt die API das für
+den Kontoinhaber vor (`_fremd_melden`); der Sidecar `clubdeckel-meldung` schickt
+es gebündelt raus. Der automatische Monatsbeitrag, die internen Umbuchungen
+beim Sortimentswechsel und die Verkäufer-Gutschrift zu Strichen über den Deckel
+melden sich bewusst nicht.
+
 Buchungsmodell: Saldo je Mitglied = SUM(betrag), Team-Saldo = −Σ Mitglieder.
 Konsum negativ (bei Mitglieds-Verkäufer mit 'verkauf'-Gegenzeile als Nullsummen-
 Paar), Einkauf (Team kauft vom Mitglied) positiv, Zahlung Mitglied→Mitglied als
 Nullsummen-Paar, Monatsbeitrag automatisch beim Zugriff nachgebucht (Befreiungen
 pro Mitglied; Storno eines Beitrags heißt „erlassen").
 """
+import logging
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
@@ -43,6 +51,7 @@ from pydantic import BaseModel
 from ..core.deps import CurrentUser, DB
 
 router = APIRouter(prefix="/clubdeckel", tags=["clubdeckel"])
+logger = logging.getLogger(__name__)
 
 _STUFEN_RANG = {'mitglied': 1, 'wart': 2, 'verwalten': 3}
 
@@ -1055,10 +1064,11 @@ def buche_event(deckel_id: int, event_id: int, user: CurrentUser, db: DB):
     deckel, _ = _deckel_mit_stufe(db, user, deckel_id, 'wart')
     _require_aktiv(deckel)
     event = _event_im_deckel(db, deckel_id, event_id)
-    gebucht = db.clubdeckel_buchungen.buche_event(
+    ids = db.clubdeckel_buchungen.buche_event_ids(
         deckel_id, deckel.mannschaft_id, event.id, event.name, event.betrag,
         event.fuer_mitglied_id, user.username)
-    return {"gebucht": gebucht, "event": asdict(db.clubdeckel_events.get(event_id))}
+    _fremd_melden(db, user, 'gebucht', buchung_ids=ids)
+    return {"gebucht": len(ids), "event": asdict(db.clubdeckel_events.get(event_id))}
 
 
 @router.post("/{deckel_id}/events/{event_id}/storno")
@@ -1071,9 +1081,10 @@ def storno_event(deckel_id: int, event_id: int, user: CurrentUser, db: DB):
     zurücknehmbar sein."""
     _deckel_mit_stufe(db, user, deckel_id, 'wart')
     _event_im_deckel(db, deckel_id, event_id)
-    storniert = db.clubdeckel_buchungen.storno_event(deckel_id, event_id,
-                                                     user.username)
-    return {"storniert": storniert,
+    ids = db.clubdeckel_buchungen.storno_event_ids(deckel_id, event_id,
+                                                   user.username)
+    _fremd_melden(db, user, 'storniert', buchung_ids=ids)
+    return {"storniert": len(ids),
             "event": asdict(db.clubdeckel_events.get(event_id))}
 
 
@@ -1105,6 +1116,22 @@ def revoke_event_opt_out(deckel_id: int, mitglied_id: int, user: CurrentUser, db
 
 
 # ------------------------------------------------------------------ Buchungen
+def _fremd_melden(db: DB, user, aktion: str, buchung_ids=(), paar_refs=()) -> None:
+    """Merkt eine Buchung für die Kontoinhaber vor, die sie nicht selbst
+    ausgelöst haben (Auswahl und Paar-Logik: ClubdeckelMeldungRepository).
+
+    Best-effort: Die Buchung ist an dieser Stelle schon geschrieben. Scheitert nur
+    das Vormerken, soll der Wart am Tresen keinen Fehler sehen und nicht aus
+    Versehen ein zweites Mal buchen — dann fehlt eben eine Nachricht.
+    """
+    try:
+        db.clubdeckel_meldungen.vormerken(aktion, user.username, user.id,
+                                          buchung_ids=buchung_ids,
+                                          paar_refs=paar_refs)
+    except Exception:
+        logger.exception("Fremdbuchungs-Meldung (%s) nicht vorgemerkt", aktion)
+
+
 def _ziel_mitglied(db: DB, user, deckel, stufe: str,
                    ziel_mitglied_id: Optional[int]) -> int:
     """Auf wen wird gebucht bzw. storniert (#167)?
@@ -1172,6 +1199,7 @@ def buche_konsum(deckel_id: int, data: KonsumCreate, user: CurrentUser, db: DB):
         deckel_id, mitglied_id, artikel['id'], artikel['name'], data.menge,
         artikel['preis'], artikel['verkaeufer_mitglied_id'], user.username,
         termin_id=termin_id)
+    _fremd_melden(db, user, 'gebucht', buchung_ids=[buchung.id])
     return asdict(buchung)
 
 
@@ -1193,7 +1221,8 @@ def undo_konsum(deckel_id: int, artikel_id: int, user: CurrentUser, db: DB,
     if buchung_id is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND,
                             "Keine Buchung dieses Artikels zum Zurücknehmen")
-    db.clubdeckel_buchungen.storno(buchung_id, user.username)
+    if db.clubdeckel_buchungen.storno(buchung_id, user.username):
+        _fremd_melden(db, user, 'storniert', buchung_ids=[buchung_id])
     return {"status": "storniert"}
 
 
@@ -1368,6 +1397,7 @@ def buche_zahlung(deckel_id: int, data: ZahlungCreate, user: CurrentUser, db: DB
     ref = db.clubdeckel_buchungen.create_zahlung(
         deckel_id, data.von_mitglied_id, data.an_mitglied_id, betrag,
         notiz, user.username, datum)
+    _fremd_melden(db, user, 'gebucht', paar_refs=[ref])
     return {"paar_ref": ref}
 
 
@@ -1398,6 +1428,11 @@ def buche_an_verkauf(deckel_id: int, data: AnVerkaufCreate, user: CurrentUser, d
     ergebnis = db.clubdeckel_buchungen.create_an_verkauf(
         deckel_id, data.mitglied_id, data.gegen_mitglied_id, data.verkauft,
         betrag, (data.notiz or '').strip() or None, user.username, datum)
+    # Gegenkonto Team: eine Zeile (id), Gegenkonto Mitglied: ein Paar (paar_ref).
+    if isinstance(ergebnis, str):
+        _fremd_melden(db, user, 'gebucht', paar_refs=[ergebnis])
+    else:
+        _fremd_melden(db, user, 'gebucht', buchung_ids=[ergebnis])
     return {"status": "gebucht", "ref": ergebnis}
 
 
@@ -1415,7 +1450,8 @@ def storno_buchung(deckel_id: int, buchung_id: int, user: CurrentUser, db: DB):
         if buchung.typ != 'konsum' or buchung.mitglied_id != eigenes:
             raise HTTPException(status.HTTP_403_FORBIDDEN,
                                 "Nur eigene Konsum-Buchungen können storniert werden")
-    db.clubdeckel_buchungen.storno(buchung_id, user.username)
+    if db.clubdeckel_buchungen.storno(buchung_id, user.username):
+        _fremd_melden(db, user, 'storniert', buchung_ids=[buchung_id])
     return {"status": "storniert"}
 
 
@@ -1430,5 +1466,6 @@ def restore_buchung(deckel_id: int, buchung_id: int, user: CurrentUser, db: DB):
     if buchung.deleted_at is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                             "Buchung ist nicht storniert")
-    db.clubdeckel_buchungen.restore(buchung_id, user.username)
+    if db.clubdeckel_buchungen.restore(buchung_id, user.username):
+        _fremd_melden(db, user, 'wiederhergestellt', buchung_ids=[buchung_id])
     return {"status": "wiederhergestellt"}
