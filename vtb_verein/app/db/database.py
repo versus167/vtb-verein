@@ -16,7 +16,7 @@ from psycopg.rows import dict_row
 
 from app.db.base_repository import in_sammeltransaktion
 
-SCHEMA_VERSION = 126
+SCHEMA_VERSION = 127
 
 
 # ---------------------------------------------------------------------------
@@ -3094,6 +3094,38 @@ _WEBAUTHN_INDEXES = (
 
 
 # ============================================================================
+# Teamkasse: Meldung von Fremdbuchungen (Schema v127)
+# ----------------------------------------------------------------------------
+# Bucht jemand anderes auf ein Teamkassen-Konto (Wart am Tresen, Zahlung,
+# An-/Verkauf, Sammlung, Storno/Wiederherstellung), bekommt der Kontoinhaber
+# eine Nachricht. Am Tresen fallen solche Buchungen Strich für Strich an, deshalb
+# merkt die API sie hier nur vor; der Sidecar `clubdeckel-meldung` verschickt sie
+# gebündelt, sobald auf dem Konto eine Weile Ruhe war.
+#
+# Warteschlange, kein Datensatz mit Lebenszyklus: kein Soft-Delete, keine
+# History. `gemeldet_at` markiert erledigte Zeilen, die LOG_REGISTRY räumt sie
+# nach Frist ab (prune_service). Empfänger und Details kommen beim Versand aus der
+# Buchung selbst, deshalb nur der Verweis auf sie plus Was und Wer.
+_DDL_CLUBDECKEL_MELDUNG = """
+    CREATE TABLE IF NOT EXISTS clubdeckel_meldung (
+      id          BIGSERIAL PRIMARY KEY,
+      buchung_id  INTEGER NOT NULL REFERENCES clubdeckel_buchung(id),
+      aktion      TEXT NOT NULL
+                  CHECK (aktion IN ('gebucht', 'storniert', 'wiederhergestellt')),
+      akteur      TEXT NOT NULL,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      gemeldet_at TIMESTAMPTZ
+    );
+"""
+
+_CLUBDECKEL_MELDUNG_INDEXES = (
+    ("idx_clubdeckel_meldung_buchung_id", "clubdeckel_meldung(buchung_id)"),
+    ("idx_clubdeckel_meldung_offen",
+     "clubdeckel_meldung(created_at) WHERE gemeldet_at IS NULL"),
+)
+
+
+# ============================================================================
 # Mannschafts-Termine (Schema v68, Spielbetrieb Etappe 1, #95)
 # ----------------------------------------------------------------------------
 # Termine (Training/Spiel/Sonstiges) je Mannschaft. Zugriff über die Kader-ACL
@@ -4377,6 +4409,7 @@ class Database:
             124: self._migrate_v123_to_v124,
             125: self._migrate_v124_to_v125,
             126: self._migrate_v125_to_v126,
+            127: self._migrate_v126_to_v127,
         }
         for target in range(current_version + 1, SCHEMA_VERSION + 1):
             fn = migration_map.get(target)
@@ -9392,6 +9425,21 @@ class Database:
             self._normalize_audit_timestamps(cur)
             cur.execute("UPDATE schema_version SET version = 126 WHERE id = 1")
 
+    def _migrate_v126_to_v127(self) -> None:
+        """Teamkasse: Warteschlange `clubdeckel_meldung` für die Meldung von
+        Fremdbuchungen an den Kontoinhaber.
+
+        Reines DDL ohne Datenübernahme – gemeldet wird nur, was ab jetzt gebucht
+        wird, nicht rückwirkend. DDL/Indexe aus denselben Konstanten wie der
+        Frischaufbau (Fresh == Migriert).
+        """
+        with self.cursor() as cur:
+            cur.execute(_DDL_CLUBDECKEL_MELDUNG)
+            for name, target in _CLUBDECKEL_MELDUNG_INDEXES:
+                cur.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {target}")
+            self._normalize_audit_timestamps(cur)
+            cur.execute("UPDATE schema_version SET version = 127 WHERE id = 1")
+
     @staticmethod
     def _seed_spielstaette_platzhalter(cur) -> None:
         """Die beiden Platzhalter-Spielstätten anlegen – idempotent.
@@ -10783,6 +10831,9 @@ class Database:
         # ersetzen denselben CHECK, und der Vortrag ist der spätere Stand.
         for sql in _CLUBDECKEL_BUCHUNG_VORTRAG_DDL:
             cur.execute(sql)
+        # Meldung von Fremdbuchungen (Schema v127): Warteschlange für den Sidecar.
+        # DDL geteilt mit Migration v126→v127.
+        cur.execute(_DDL_CLUBDECKEL_MELDUNG)
         # Web-Push-Subscriptions (Schema v67): geräte-gebundene Push-Abos +History.
         # DDL geteilt mit Migration v66→v67.
         cur.execute(_DDL_PUSH_SUBSCRIPTIONS)
@@ -11718,6 +11769,7 @@ class Database:
             *_TICKET_LOESCH_REF_INDEXES,
             *_PUSH_SUBSCRIPTIONS_INDEXES,
             *_WEBAUTHN_INDEXES,
+            *_CLUBDECKEL_MELDUNG_INDEXES,
             *_TERMINE_INDEXES,
             *_TERMIN_ZUSAGE_INDEXES,
             *_TERMIN_SERIE_INDEXES,

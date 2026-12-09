@@ -441,6 +441,13 @@ class ClubdeckelBuchungRepository(BaseRepository):
     def buche_event(self, deckel_id: int, mannschaft_id: int, event_id: int,
                     name: str, betrag: Decimal, fuer_mitglied_id: Optional[int],
                     created_by: str, stichtag: Optional[str] = None) -> int:
+        """Wie buche_event_ids(), gibt aber nur die Zahl der neuen Zeilen zurück."""
+        return len(self.buche_event_ids(deckel_id, mannschaft_id, event_id, name,
+                                        betrag, fuer_mitglied_id, created_by, stichtag))
+
+    def buche_event_ids(self, deckel_id: int, mannschaft_id: int, event_id: int,
+                        name: str, betrag: Decimal, fuer_mitglied_id: Optional[int],
+                        created_by: str, stichtag: Optional[str] = None) -> list[int]:
         """Bucht eine Sammlung auf den Kader (#181) — je Teilnehmer eine Zeile
         typ='event' über −betrag gegen das Team.
 
@@ -452,7 +459,7 @@ class ClubdeckelBuchungRepository(BaseRepository):
 
         Der Event-Name wandert als Snapshot in die Notiz: Die History soll auch
         dann noch lesbar sein, wenn das Event längst umbenannt oder geprunt ist.
-        Gibt die Zahl der neu gebuchten Zeilen zurück.
+        Gibt die ids der neu gebuchten Zeilen zurück (für die Fremdbuchungs-Meldung).
         """
         with self.cursor() as cur:
             cur.execute(
@@ -477,27 +484,33 @@ class ClubdeckelBuchungRepository(BaseRepository):
                       WHERE alt.deckel_id = %(did)s AND alt.mitglied_id = mm.mitglied_id
                         AND alt.typ = 'event' AND alt.event_id = %(eid)s
                         AND alt.deleted_at IS NULL)
+                RETURNING id
                 """,
                 {"did": deckel_id, "man": mannschaft_id, "eid": event_id,
                  "betrag": -betrag, "notiz": name, "actor": created_by,
                  "fuer": fuer_mitglied_id,
                  "tag": stichtag or date.today().isoformat()},
             )
-            return cur.rowcount
+            return [r['id'] for r in cur.fetchall()]
 
     def storno_event(self, deckel_id: int, event_id: int, deleted_by: str) -> int:
+        """Wie storno_event_ids(), gibt aber nur die Zahl der Zeilen zurück."""
+        return len(self.storno_event_ids(deckel_id, event_id, deleted_by))
+
+    def storno_event_ids(self, deckel_id: int, event_id: int,
+                         deleted_by: str) -> list[int]:
         """Nimmt eine ganze Sammlung zurück — alle aktiven Zeilen des Events auf
         einmal. Einzeln ginge auch (storno()), wäre bei zwölf Mitgliedern aber
-        zwölf Klicks. Gibt die Zahl der stornierten Zeilen zurück."""
+        zwölf Klicks. Gibt die ids der stornierten Zeilen zurück."""
         with self.cursor() as cur:
             cur.execute(
                 "UPDATE clubdeckel_buchung "
                 "SET deleted_at=CURRENT_TIMESTAMP, deleted_by=%s, version=version+1 "
                 "WHERE deckel_id=%s AND event_id=%s AND typ='event' "
-                "  AND deleted_at IS NULL",
+                "  AND deleted_at IS NULL RETURNING id",
                 (deleted_by, deckel_id, event_id),
             )
-            return cur.rowcount
+            return [r['id'] for r in cur.fetchall()]
 
     # ---------------------------------------------------------------- storno
     def storno(self, buchung_id: int, deleted_by: str) -> bool:

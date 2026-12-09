@@ -423,7 +423,13 @@ PRUNE_REGISTRY: tuple[PruneEntity, ...] = (
     # dagegen NIE bekommen: Die verschöbe den Saldo um die Summe der archivierten
     # Zeilen, ohne dass ihr Wert irgendwo aufgefangen wäre (siehe AbschlussRule).
     PruneEntity("clubdeckel_buchung", "Teamkassen-Buchungen", "clubdeckel_buchung",
-                history_table="clubdeckel_buchung_history"),
+                history_table="clubdeckel_buchung_history",
+                children=(
+                    # Warteschlange der Fremdbuchungs-Meldungen (v127): kein
+                    # Soft-Delete, läuft über die LOG_REGISTRY ab. Hält die Buchung
+                    # bis dahin fest – das sind Wochen, eine Buchung liegt Jahre.
+                    ChildRef("clubdeckel_meldung", "buchung_id"),
+                )),
     PruneEntity("clubdeckel_artikel", "Teamkassen-Artikel", "clubdeckel_artikel",
                 history_table="clubdeckel_artikel_history",
                 children=(ChildRef("clubdeckel_buchung", "artikel_id"),)),
@@ -1003,6 +1009,12 @@ LOG_REGISTRY: tuple[LogRule, ...] = (
     LogRule(TICKET_ZUGRIFF_LOG, "Ticket-Sichten (Gesehen)", "ticket_zugriff_log",
             default_days=DEFAULT_TICKET_VIEW_RETENTION_DAYS),
     LogRule("tuer_zutritt_log", "Tür-Zutritte (Protokoll)", "tuer_zutritt_log"),
+    # Warteschlange der Teamkassen-Meldungen (v127): Erledigtes zählt ab dem Versand.
+    # Nie Verschicktes (Sidecar lief nicht) altert ab der Vormerkung mit ab, statt
+    # ewig liegen zu bleiben – nach der Frist wäre die Meldung ohnehin kalter Kaffee.
+    LogRule("clubdeckel_meldung", "Teamkassen-Meldungen (Warteschlange)",
+            "clubdeckel_meldung", ts_expr="COALESCE(gemeldet_at, created_at)",
+            default_days=DEFAULT_TECHNIK_LOG_RETENTION_DAYS),
     LogRule("tresor_zugriff_log", "Tresor-Zugriffe (Protokoll)", "tresor_zugriff_log"),
     LogRule("tuer_schloss_status_log", "Schloss-Status (Technik)", "tuer_schloss_status_log",
             default_days=DEFAULT_TECHNIK_LOG_RETENTION_DAYS),
