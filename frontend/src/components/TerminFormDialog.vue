@@ -7,8 +7,12 @@
       <q-card-section v-if="ausSerie" class="q-pt-none">
         <q-banner dense class="bg-blue-1 text-blue-10 rounded-borders">
           <template #avatar><q-icon name="repeat" /></template>
-          Dieser Termin gehört zu einer Serie. Änderungen gelten nur für ihn —
+          Dieser Termin gehört zu einer Serie. Änderungen hier gelten nur für ihn —
           spätere Änderungen an der Serie greifen bei ihm dann nicht mehr.
+          <template #action>
+            <q-btn flat dense no-caps color="primary" icon="edit_calendar"
+              label="Ab hier die Serie bearbeiten" @click="serieBearbeiten" />
+          </template>
         </q-banner>
       </q-card-section>
       <q-card-section class="q-gutter-sm q-pt-none">
@@ -79,6 +83,12 @@
       </q-card-actions>
     </q-card>
   </q-dialog>
+
+  <!-- Neben (nicht in) dem Termin-Dialog: der schließt sich beim Wechsel, und mit
+       ihm würde sein Inhalt ausgehängt. -->
+  <TerminSerienDialog v-if="serieKontext" v-model="serieOffen"
+    :mannschaft-id="serieKontext.mannschaftId" :serie-id="serieKontext.serieId"
+    :ab-datum="serieKontext.abDatum" @geaendert="emit('saved')" />
 </template>
 
 <script setup>
@@ -86,6 +96,7 @@ import { ref, computed, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { api } from 'src/boot/axios'
 import { uhrzeit, useSpielstaettenAuswahl, speicherMeldung } from 'src/composables/useTermine'
+import TerminSerienDialog from 'components/TerminSerienDialog.vue'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -100,6 +111,20 @@ const emit = defineEmits(['update:modelValue', 'saved'])
 // entsprechen — siehe termin_serie_repository.py). Das sollte man wissen, bevor
 // man hier statt an der Serie ändert.
 const ausSerie = computed(() => !!props.termin?.serie_id)
+
+// „Ab hier die Serie bearbeiten": Termin-Dialog zu, Serien-Dialog mit dieser Serie
+// aufgeklappt und dem Datum des Termins als Stichtag auf. Der Kontext wird beim
+// Klick festgehalten, weil `termin` danach vom Elternteil wechseln kann.
+const serieOffen = ref(false)
+const serieKontext = ref(null)
+
+function serieBearbeiten() {
+  const t = props.termin
+  serieKontext.value = { mannschaftId: t.mannschaft_id, serieId: t.serie_id,
+                         abDatum: t.beginn.slice(0, 10) }
+  open.value = false
+  serieOffen.value = true
+}
 
 const $q = useQuasar()
 const open = computed({
