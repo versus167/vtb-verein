@@ -182,6 +182,46 @@ services:
           cpus: '0.1'
           memory: 64M
 
+  # Teamkasse: Meldung von Fremdbuchungen. Bucht jemand auf ein Konto, das nicht seins
+  # ist (Wart am Tresen, Zahlung, An-/Verkauf, Sammlung, Storno), merkt die App das vor;
+  # dieser Sidecar schickt dem Inhaber eine Sammelmeldung, sobald auf dem Konto
+  # CLUBDECKEL_MELDUNG_RUHE_MINUTES (Default 30) Ruhe war. Kein Intervall-Merker nötig:
+  # Der Lauf hakt in der DB ab und ist bei leerer Warteschlange ein einziges SELECT,
+  # also läuft er bei jedem Tick (CLUBDECKEL_MELDUNG_TICK_MINUTES, Default 5).
+  clubdeckel-meldung:
+    image: vtb-verein:latest
+    container_name: vtb-clubdeckel-meldung
+    healthcheck:
+      disable: true
+    depends_on:
+      vtb-verein:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      VTB_DATABASE_URL: postgresql://${VTB_PG_USER}:${VTB_PG_PASSWORD}@db:5432/${VTB_PG_DB}
+      TZ: ${VTB_TZ:-Europe/Berlin}
+    command: >
+      sh -c '
+      T="$${CLUBDECKEL_MELDUNG_TICK_MINUTES:-5}";
+      [ "$$T" -ge 1 ] 2>/dev/null || T=5;
+      echo "[clubdeckel-meldung] gestartet – Tick $${T}min";
+      while true; do
+        python tools/clubdeckel_meldung_lauf.py || echo "[clubdeckel-meldung] Lauf fehlgeschlagen – Retry beim nächsten Tick";
+        sleep "$$(( T * 60 ))";
+      done'
+    restart: unless-stopped
+    logging:
+      driver: ${VTB_LOG_DRIVER:-journald}
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 64M
+
   # Termin-Erinnerungen (#95-Nachgang): erinnert kurz vor einem Termin die, von denen
   # noch keine Meldung vorliegt (Kader + eingeladene Gäste). Anlegen/Ändern/Einladen
   # melden sich schon selbst; hier geht es um die, die es danach vergessen haben.

@@ -101,7 +101,9 @@
       </p>
       <p>
         <b>Teamkasse</b> ist die Strichliste deiner Mannschaft: Wer hat was genommen, wer
-        steht wie da. Gibt es nur, wenn dein Team sie nutzt.
+        steht wie da. Gibt es nur, wenn dein Team sie nutzt. Bucht jemand anderes auf
+        dein Konto — etwa der Wart am Tresen —, bekommst du eine Nachricht mit allem, was
+        dazukam, und deinem neuen Stand; gesammelt, sobald eine halbe Stunde Ruhe war.
       </p>
       <p>
         <b>Platzbelegung</b> beantwortet die häufigste Frage überhaupt: Wer ist wann auf
