@@ -10,9 +10,11 @@ bereits eine aktive Instanz hat (relevant nach Kürzen+Wiederverlängern des End
 Der Takt steckt in `intervall_wochen` (1 = wöchentlich, 2 = 14-täglich). Gerechnet
 wird ankerbasiert gegen `start_datum`, nicht durch Fortzählen vom Wasserzeichen —
 deshalb bleibt die Phase auch nach Kürzen und Wiederverlängern des Endes erhalten.
-Wie der Wochentag ist der Takt nachträglich NICHT änderbar: ein Taktwechsel müsste
-materialisierte Instanzen verschwinden und andere entstehen lassen, was `update()`
-(schreibt Werte um, erzeugt/löscht nichts) nicht leisten kann und soll.
+An einer bestehenden Serie sind Wochentag und Takt NICHT änderbar: ein Taktwechsel
+müsste materialisierte Instanzen verschwinden und andere entstehen lassen, was
+`update()` (schreibt Werte um, erzeugt/löscht nichts) nicht leisten kann und soll.
+Dafür gibt es `teilen()`: Die alte Serie endet vor einem Stichtag, ab dort setzt
+eine neue mit eigenem Raster fort. Darüber laufen auch Änderungen „ab Datum X".
 
 Serien-Änderungen wirken nur auf zukünftige Instanzen, die noch EXAKT den alten
 Serienwerten entsprechen (IS NOT DISTINCT FROM) und 'geplant' sind — individuell
@@ -76,6 +78,37 @@ def _map(row) -> TerminSerie:
         updated_at=row['updated_at'], updated_by=row['updated_by'],
         deleted_at=row['deleted_at'], deleted_by=row['deleted_by'],
     )
+
+
+def erstes_datum_ab(start: str, intervall_wochen: int, ab: str) -> str:
+    """Erstes Datum im Raster (Anker `start`, Takt) an oder nach `ab`."""
+    anker = date.fromisoformat(start)
+    stichtag = date.fromisoformat(ab)
+    if stichtag <= anker:
+        return start
+    schritt = 7 * intervall_wochen
+    k = -(-(stichtag - anker).days // schritt)       # aufrunden
+    return (anker + timedelta(days=schritt * k)).isoformat()
+
+
+def erster_wochentag_ab(ab: str, wochentag: int) -> str:
+    """Erstes Datum an oder nach `ab` mit dem Wochentag (0 = Montag … 6 = Sonntag)."""
+    stichtag = date.fromisoformat(ab)
+    return (stichtag + timedelta(days=(wochentag - stichtag.weekday()) % 7)).isoformat()
+
+
+def _im_raster(tag: str, start: str, intervall_wochen: int) -> bool:
+    diff = (date.fromisoformat(tag) - date.fromisoformat(start)).days
+    return diff >= 0 and diff % (7 * intervall_wochen) == 0
+
+
+def _raster_teilmenge(neu_start: str, neu_iv: int, alt_start: str, alt_iv: int) -> bool:
+    """Liegt jedes Datum des neuen Rasters (ab neu_start) auch im alten?
+
+    Dann hat die alte Serie dort schon materialisiert, und ihr Wasserzeichen gilt
+    für die neue mit — sonst kämen einzeln gelöschte Termine als Wiedergänger zurück."""
+    diff = (date.fromisoformat(neu_start) - date.fromisoformat(alt_start)).days
+    return neu_iv % alt_iv == 0 and diff % (7 * alt_iv) == 0
 
 
 def _serien_daten(start: str, von_exkl: str, bis_inkl: str,
@@ -291,6 +324,147 @@ class TerminSerieRepository(BaseRepository):
                  "tag": tag, **alt_params},
             )
             return True
+
+    # ---------------------------------------------------------------- teilen
+    def teilen(self, serie_id: int, expected_version: int, ab_datum: str,
+               neu_start: str, intervall_wochen: int, typ: str, beginn_zeit: str,
+               ende_zeit: Optional[str], ort: Optional[str], treffpunkt: Optional[str],
+               treffpunkt_zeit: Optional[str], beschreibung: Optional[str],
+               ende_datum: Optional[str], updated_by: str,
+               *, spielstaette_id: int) -> Optional[tuple[TerminSerie, int]]:
+        """Serie ab `ab_datum` mit neuen Werten fortsetzen — auch mit anderem
+        Wochentag/Takt. Die alte Serie endet am Vortag, eine neue beginnt am
+        ersten Termin `neu_start` (die API rechnet ihn aus Stichtag + Raster aus).
+
+        Was mit den Instanzen der alten Serie ab dem Stichtag passiert:
+        * Datum liegt im neuen Raster → wandert in die neue Serie (Zusagen
+          bleiben dran); unveränderte geplante bekommen die neuen Werte.
+        * sonst unverändert geplant oder abgesagt → soft-gelöscht (den Termin gibt
+          es so nicht mehr; wie beim Löschen der Serie).
+        * sonst individuell geändert → bleibt als Einzeltermin stehen (serie_id
+          NULL). Das hat jemand bewusst so eingetragen.
+        Liegt der Stichtag nicht nach dem Start der alten Serie, bleibt von ihr
+        nichts übrig — sie wird soft-gelöscht.
+
+        Rückgabe: (neue Serie, Zahl der als Einzeltermin behaltenen) oder None
+        bei Versionskonflikt. Materialisiert wird separat (materialize_due)."""
+        vortag = (date.fromisoformat(ab_datum) - timedelta(days=1)).isoformat()
+        with self.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLS} FROM termin_serie "
+                "WHERE id = %s AND deleted_at IS NULL AND version = %s FOR UPDATE",
+                (serie_id, expected_version),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            alt = _map(row)
+            alt_params = {f"alt_{f}": getattr(alt, f) for f in
+                          ('typ', 'beginn_zeit', 'ende_zeit', 'ort', 'spielstaette_id',
+                           'treffpunkt', 'treffpunkt_zeit', 'beschreibung')}
+
+            # 1) Neue Serie. Wasserzeichen: Ist das neue Raster Teil des alten, hat
+            #    die alte dort schon erzeugt (und Gelöschtes muss gelöscht bleiben).
+            wasserzeichen = vortag
+            if _raster_teilmenge(neu_start, intervall_wochen,
+                                 alt.start_datum, alt.intervall_wochen):
+                wasserzeichen = max(vortag, alt.materialisiert_bis)
+            cur.execute(
+                """
+                INSERT INTO termin_serie (mannschaft_id, typ, beginn_zeit, ende_zeit,
+                    ort, spielstaette_id, treffpunkt, treffpunkt_zeit, beschreibung,
+                    start_datum, intervall_wochen, ende_datum, materialisiert_bis,
+                    created_by, updated_by)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (alt.mannschaft_id, typ, beginn_zeit, ende_zeit, ort, spielstaette_id,
+                 treffpunkt, treffpunkt_zeit, beschreibung, neu_start,
+                 intervall_wochen, ende_datum, wasserzeichen, updated_by, updated_by),
+            )
+            neu_id = cur.fetchone()['id']
+
+            # 2) Instanzen der alten Serie ab dem Stichtag verteilen
+            cur.execute(
+                f"""
+                SELECT id, LEFT(beginn, 10) AS tag,
+                       (status = 'geplant' {_UNVERAENDERT.format(p='alt_')}) AS unveraendert,
+                       status
+                FROM termine
+                WHERE serie_id = %(sid)s AND deleted_at IS NULL
+                  AND LEFT(beginn, 10) >= %(ab)s
+                """,
+                {"sid": serie_id, "ab": ab_datum, **alt_params},
+            )
+            umhaengen, angleichen, loeschen, abloesen = [], [], [], []
+            for r in cur.fetchall():
+                if (_im_raster(r['tag'], neu_start, intervall_wochen)
+                        and (ende_datum is None or r['tag'] <= ende_datum)):
+                    (angleichen if r['unveraendert'] else umhaengen).append(r['id'])
+                elif r['unveraendert'] or r['status'] != 'geplant':
+                    loeschen.append(r['id'])
+                else:
+                    abloesen.append(r['id'])
+
+            cur.execute(
+                """
+                UPDATE termine SET serie_id = %(neu)s, version = version + 1,
+                    updated_at = CURRENT_TIMESTAMP, updated_by = %(usr)s
+                WHERE id = ANY(%(ids)s)
+                """,
+                {"neu": neu_id, "usr": updated_by, "ids": umhaengen},
+            )
+            cur.execute(
+                """
+                UPDATE termine SET serie_id = %(neu)s, typ = %(typ)s,
+                    beginn = LEFT(beginn, 10) || 'T' || %(beginn_zeit)s,
+                    ende = (CASE WHEN %(ende_zeit)s::text IS NULL
+                            THEN NULL ELSE LEFT(beginn, 10) || 'T' || %(ende_zeit)s END),
+                    ort = %(ort)s, spielstaette_id = %(spielstaette_id)s,
+                    treffpunkt = %(treffpunkt)s,
+                    treffpunkt_zeit = %(treffpunkt_zeit)s, beschreibung = %(beschreibung)s,
+                    version = version + 1, updated_at = CURRENT_TIMESTAMP,
+                    updated_by = %(usr)s
+                WHERE id = ANY(%(ids)s)
+                """,
+                {"neu": neu_id, "typ": typ, "beginn_zeit": beginn_zeit,
+                 "ende_zeit": ende_zeit, "ort": ort, "spielstaette_id": spielstaette_id,
+                 "treffpunkt": treffpunkt, "treffpunkt_zeit": treffpunkt_zeit,
+                 "beschreibung": beschreibung, "usr": updated_by, "ids": angleichen},
+            )
+            cur.execute(
+                """
+                UPDATE termine SET deleted_at = CURRENT_TIMESTAMP,
+                    deleted_by = %(usr)s, version = version + 1
+                WHERE id = ANY(%(ids)s)
+                """,
+                {"usr": updated_by, "ids": loeschen},
+            )
+            cur.execute(
+                """
+                UPDATE termine SET serie_id = NULL, version = version + 1,
+                    updated_at = CURRENT_TIMESTAMP, updated_by = %(usr)s
+                WHERE id = ANY(%(ids)s)
+                """,
+                {"usr": updated_by, "ids": abloesen},
+            )
+
+            # 3) Alte Serie am Vortag enden lassen — oder ganz weg, wenn sie bis
+            #    dahin nicht einmal begonnen hat.
+            cur.execute(
+                """
+                UPDATE termin_serie SET ende_datum = %(vortag)s,
+                    materialisiert_bis = LEAST(materialisiert_bis, %(vortag)s),
+                    deleted_at = CASE WHEN start_datum > %(vortag)s
+                                      THEN CURRENT_TIMESTAMP END,
+                    deleted_by = CASE WHEN start_datum > %(vortag)s THEN %(usr)s END,
+                    version = version + 1, updated_at = CURRENT_TIMESTAMP,
+                    updated_by = %(usr)s
+                WHERE id = %(sid)s
+                """,
+                {"vortag": vortag, "usr": updated_by, "sid": serie_id},
+            )
+        return self.get(neu_id), len(abloesen)
 
     # ---------------------------------------------------------------- löschen
     def mark_deleted(self, serie_id: int, deleted_by: str,

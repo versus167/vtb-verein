@@ -353,3 +353,112 @@ def test_delete_serie_raeumt_zukunft_ab(db):
     assert [r['id'] for r in rest] == [vergangen_id]        # nur Vergangenheit bleibt
     assert db.termin_serien.materialize_due([mid]) == 0     # gelöschte Serie erzeugt nichts
     assert not db.termin_serien.mark_deleted(s.id, 't')     # idempotent: schon weg
+
+
+# -------------------------------------------------------------------- teilen
+def _tag(iso, tage):
+    return (date.fromisoformat(iso) + timedelta(days=tage)).isoformat()
+
+
+def _teilen(db, s, ab, neu_start, *, intervall_wochen=1, beginn_zeit="20:00",
+            ort=None, ende=None, version=None):
+    return db.termin_serien.teilen(
+        s.id, s.version if version is None else version, ab, neu_start,
+        intervall_wochen, 'training', beginn_zeit, None, ort, None, None, None,
+        ende, 't2', spielstaette_id=_platz(db))
+
+
+def _alle_termine(db, mid):
+    with db.cursor() as cur:
+        cur.execute("SELECT id, serie_id, beginn, ort, status FROM termine "
+                    "WHERE mannschaft_id=%s AND deleted_at IS NULL ORDER BY beginn", (mid,))
+        return cur.fetchall()
+
+
+def test_teilen_mit_neuem_wochentag(db):
+    mid = _make_mannschaft(db)
+    s = _make_serie(db, mid, start=TOMORROW)
+    db.termin_serien.materialize_due([mid])
+    inst = _instanzen(db, s.id)
+    ab = inst[2]['beginn'][:10]
+    # nach dem Stichtag: eine individuell geändert, eine abgesagt
+    t_ind = db.termine.get(inst[3]['id'])
+    db.termine.update(t_ind.id, t_ind.typ, t_ind.beginn, None, "Sonderhalle", None,
+                      None, None, None, None, 't', t_ind.version, spielstaette_id=_platz(db))
+    t_abg = db.termine.get(inst[4]['id'])
+    db.termine.set_status(t_abg.id, 'abgesagt', 't', t_abg.version)
+
+    neu_start = _tag(ab, 1)                                   # einen Wochentag später
+    neu, beibehalten = _teilen(db, s, ab, neu_start)
+    assert beibehalten == 1
+    assert db.termin_serien.materialize_due([mid]) > 0
+
+    alt = db.termin_serien.get(s.id)
+    assert alt.ende_datum == _tag(ab, -1)
+    # alte Serie: nur noch die Termine vor dem Stichtag, unverändert
+    assert [r['id'] for r in _instanzen(db, s.id)] == [inst[0]['id'], inst[1]['id']]
+    # individuell geänderter bleibt als Einzeltermin, abgesagter ist weg
+    t = db.termine.get(t_ind.id)
+    assert t is not None and t.serie_id is None and t.ort == "Sonderhalle"
+    assert db.termine.get(t_abg.id) is None
+    # neue Serie: neuer Wochentag, neue Uhrzeit, ab neu_start
+    neue = _instanzen(db, neu.id)
+    assert neue[0]['beginn'] == f"{neu_start}T20:00"
+    assert all(date.fromisoformat(r['beginn'][:10]).weekday()
+               == date.fromisoformat(neu_start).weekday() for r in neue)
+
+
+def test_teilen_ab_stichtag_behaelt_termine_und_zusagen(db):
+    """Gleiches Raster, nur Uhrzeit ab dem 3. Termin: Die Termine ab dem Stichtag
+    wandern mitsamt Zusagen in die neue Serie, statt gelöscht und neu erzeugt zu
+    werden; einzeln Gelöschtes kommt nicht wieder."""
+    mid = _make_mannschaft(db)
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO mitglied (vorname,nachname,zahlungsart,created_by,updated_by) "
+                    "VALUES ('Serie','Tester','lastschrift','t','t') RETURNING id")
+        mitglied_id = cur.fetchone()['id']
+    s = _make_serie(db, mid, start=TOMORROW)
+    db.termin_serien.materialize_due([mid])
+    inst = _instanzen(db, s.id)
+    ab = inst[2]['beginn'][:10]
+    db.termin_zusagen.set_antwort(inst[2]['id'], mitglied_id, 'zu', None, 't')
+    t_ind = db.termine.get(inst[3]['id'])
+    db.termine.update(t_ind.id, t_ind.typ, t_ind.beginn, None, "Sonderhalle", None,
+                      None, None, None, None, 't', t_ind.version, spielstaette_id=_platz(db))
+    geloescht = db.termine.get(inst[4]['id'])
+    db.termine.mark_deleted(geloescht.id, 't')
+
+    neu, beibehalten = _teilen(db, s, ab, ab)
+    assert beibehalten == 0
+    db.termin_serien.materialize_due([mid])
+
+    nach = {r['id']: r for r in _alle_termine(db, mid)}
+    assert nach[inst[0]['id']]['beginn'].endswith("19:00")          # vor Stichtag
+    assert nach[inst[0]['id']]['serie_id'] == s.id
+    assert nach[inst[2]['id']]['beginn'].endswith("20:00")          # gewandert …
+    assert nach[inst[2]['id']]['serie_id'] == neu.id
+    assert db.termin_zusagen.answer_for(mitglied_id, [inst[2]['id']]) == {inst[2]['id']: 'zu'}
+    assert nach[t_ind.id]['ort'] == "Sonderhalle"                    # … individuell bleibt
+    assert nach[t_ind.id]['serie_id'] == neu.id
+    assert nach[t_ind.id]['beginn'].endswith("19:00")
+    daten = [r['beginn'][:10] for r in nach.values()]
+    assert len(daten) == len(set(daten)), "Duplikat nach dem Teilen"
+    assert geloescht.beginn[:10] not in daten, "einzeln gelöschter Termin kam wieder"
+
+
+def test_teilen_vor_serienbeginn_loescht_alte_serie(db):
+    mid = _make_mannschaft(db)
+    s = _make_serie(db, mid, start=_tag(TOMORROW, 7))
+    db.termin_serien.materialize_due([mid])
+    neu, _ = _teilen(db, s, TOMORROW, TOMORROW, ort="Neu")
+    db.termin_serien.materialize_due([mid])
+    assert db.termin_serien.get(s.id) is None
+    assert _instanzen(db, s.id) == []
+    assert all(r['serie_id'] == neu.id for r in _alle_termine(db, mid))
+
+
+def test_teilen_versionskonflikt(db):
+    mid = _make_mannschaft(db)
+    s = _make_serie(db, mid, start=TOMORROW)
+    assert _teilen(db, s, TOMORROW, TOMORROW, version=s.version + 1) is None
+    assert db.termin_serien.list_for_mannschaft(mid) == [db.termin_serien.get(s.id)]

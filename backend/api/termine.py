@@ -47,7 +47,9 @@ from app.db.termin_abweichung_repository import (
     FELD_ENTFALLEN, STATUS_OFFEN, STATUS_UEBERNOMMEN, VALID_ENTSCHEIDUNGEN,
 )
 from app.db.termin_zusage_repository import VALID_ANTWORTEN
-from app.db.termin_serie_repository import MAX_INTERVALL_WOCHEN, VALID_SERIE_TYPEN
+from app.db.termin_serie_repository import (
+    MAX_INTERVALL_WOCHEN, VALID_SERIE_TYPEN, erstes_datum_ab, erster_wochentag_ab,
+)
 from app.services import dfbnet_import_service as dfbnet
 from app.services import geburtstag_service
 from app.services import termin_notification_service as terminmeldung
@@ -114,16 +116,20 @@ class SerieCreate(BaseModel):
     treffpunkt_zeit: Optional[str] = None    # 'HH:MM'
     beschreibung: Optional[str] = None
     start_datum: str                         # 'YYYY-MM-DD' (Anker = Wochentag, später fix)
-    # Takt in Wochen: 1 = wöchentlich, 2 = 14-täglich. Wie der Wochentag nur beim
-    # Anlegen zu haben (fehlt in SerieUpdate) – beides definiert das Datumsraster,
-    # ein nachträglicher Wechsel müsste Instanzen löschen und neu erzeugen.
+    # Takt in Wochen: 1 = wöchentlich, 2 = 14-täglich. Bildet mit start_datum das
+    # Datumsraster; ein späterer Wechsel teilt die Serie (s. SerieUpdate).
     intervall_wochen: int = Field(1, ge=1, le=MAX_INTERVALL_WOCHEN)
     ende_datum: Optional[str] = None         # None = offenes Ende
     benachrichtigen: bool = False            # Opt-in: Kader informieren
 
 
 class SerieUpdate(BaseModel):
-    """Volle Serien-Bearbeitung – Wochentag (start_datum) und Takt bleiben fix."""
+    """Volle Serien-Bearbeitung.
+
+    Ohne Stichtag, Wochentag und Takt wird die Serie ab heute umgeschrieben. Ein
+    Stichtag in der Zukunft oder ein anderer Wochentag/Takt teilt sie: Die alte
+    Serie endet am Vortag, eine neue setzt mit den neuen Werten fort.
+    """
     typ: str = 'training'
     beginn_zeit: str
     spielstaette_id: int                     # Pflicht seit v80 (#95)
@@ -134,6 +140,9 @@ class SerieUpdate(BaseModel):
     beschreibung: Optional[str] = None
     ende_datum: Optional[str] = None
     expected_version: int
+    gueltig_ab: Optional[str] = None         # 'YYYY-MM-DD', None = ab heute
+    wochentag: Optional[int] = Field(None, ge=0, le=6)    # 0 = Mo; None = wie bisher
+    intervall_wochen: Optional[int] = Field(None, ge=1, le=MAX_INTERVALL_WOCHEN)
 
 
 # ----------------------------------------------------------------- Authorisierung
@@ -908,17 +917,46 @@ def create_serie(mannschaft_id: int, data: SerieCreate, user: CurrentUser, db: D
     return {**asdict(db.termin_serien.get(s.id)), "benachrichtigt": benachrichtigt}
 
 
+# Felder, die auf die Instanzen durchschlagen. Ändert sich keins davon (und auch
+# das Raster nicht), braucht es trotz Stichtag keine neue Serie.
+_SERIE_INSTANZ_FELDER = ('typ', 'beginn_zeit', 'ende_zeit', 'ort', 'spielstaette_id',
+                         'treffpunkt', 'treffpunkt_zeit', 'beschreibung')
+
+
 @router.put("/serien/{serie_id}")
 def update_serie(serie_id: int, data: SerieUpdate, user: CurrentUser, db: DB):
-    """Volle Serien-Bearbeitung: neue Werte gelten für zukünftige, noch unveränderte,
-    geplante Instanzen; individuell geänderte/abgesagte/vergangene bleiben unberührt.
-    Wochentag (start_datum) ist fix – dafür Serie löschen und neu anlegen."""
+    """Serie bearbeiten. Zwei Wege, je nachdem, was sich ändert:
+
+    * Umschreiben (Raster gleich, wirksam ab heute bzw. ab Serienbeginn): neue
+      Werte gelten für zukünftige, noch unveränderte, geplante Instanzen;
+      individuell geänderte/abgesagte/vergangene bleiben unberührt.
+    * Teilen (anderer Wochentag/Takt oder Stichtag mitten in der Serie): die alte
+      Serie endet am Vortag, eine neue beginnt am ersten Termin ab dem Stichtag.
+      Bleibt das Raster gleich, bleibt auch die Phase einer 14-täglichen Serie.
+
+    Antwort: die (ggf. neue) Serie plus `geteilt` und `beibehalten` (Zahl der
+    individuell geänderten Termine, die als Einzeltermine stehen bleiben)."""
     s = db.termin_serien.get(serie_id)
     if s is None:
         raise HTTPException(404, "Serie nicht gefunden")
     _require_verwalten(db, user, s.mannschaft_id)
     _validate_serie(data)
     _require_spielstaette(db, data.spielstaette_id)
+
+    heute = date.today().isoformat()
+    ab = data.gueltig_ab or heute
+    _parse_datum(ab, "gueltig_ab")
+    if ab < heute:
+        raise HTTPException(422, "Änderungen wirken frühestens ab heute")
+    alt_wochentag = date.fromisoformat(s.start_datum).weekday()
+    wochentag = alt_wochentag if data.wochentag is None else data.wochentag
+    takt = data.intervall_wochen or s.intervall_wochen
+    raster_gleich = wochentag == alt_wochentag and takt == s.intervall_wochen
+    werte_gleich = all(getattr(data, f) == getattr(s, f) for f in _SERIE_INSTANZ_FELDER)
+
+    if not raster_gleich or (not werte_gleich and ab > max(heute, s.start_datum)):
+        return _teile_serie(db, user, s, data, ab, wochentag, takt, raster_gleich)
+
     if data.ende_datum and data.ende_datum < s.start_datum:
         raise HTTPException(422, "ende_datum darf nicht vor start_datum liegen")
     ok = db.termin_serien.update(
@@ -930,7 +968,32 @@ def update_serie(serie_id: int, data: SerieUpdate, user: CurrentUser, db: DB):
     if not ok:
         raise HTTPException(409, "Versionskonflikt – bitte Seite neu laden")
     db.termin_serien.materialize_due([s.mannschaft_id])   # bei Verlängerung nachziehen
-    return asdict(db.termin_serien.get(serie_id))
+    return {**asdict(db.termin_serien.get(serie_id)), "geteilt": False, "beibehalten": 0}
+
+
+def _teile_serie(db, user, s, data: SerieUpdate, ab: str, wochentag: int, takt: int,
+                 raster_gleich: bool) -> dict:
+    if s.ende_datum and s.ende_datum < ab:
+        raise HTTPException(422, "Die Serie endet vor dem Stichtag")
+    # Gleiches Raster: am alten Anker weiterzählen, sonst kippte die Phase einer
+    # 14-täglichen Serie (Platztausch zweier versetzter Serien, Schema v121).
+    neu_start = (erstes_datum_ab(s.start_datum, takt, ab) if raster_gleich
+                 else erster_wochentag_ab(ab, wochentag))
+    if data.ende_datum and data.ende_datum < neu_start:
+        raise HTTPException(422, "Das Serienende liegt vor dem ersten Termin "
+                                 f"({date.fromisoformat(neu_start).strftime('%d.%m.%Y')})")
+    ergebnis = db.termin_serien.teilen(
+        s.id, data.expected_version, ab, neu_start, takt, data.typ, data.beginn_zeit,
+        data.ende_zeit, data.ort, data.treffpunkt, data.treffpunkt_zeit,
+        data.beschreibung, data.ende_datum, user.username,
+        spielstaette_id=data.spielstaette_id,
+    )
+    if ergebnis is None:
+        raise HTTPException(409, "Versionskonflikt – bitte Seite neu laden")
+    neu, beibehalten = ergebnis
+    db.termin_serien.materialize_due([s.mannschaft_id])
+    return {**asdict(db.termin_serien.get(neu.id)), "geteilt": True,
+            "beibehalten": beibehalten}
 
 
 @router.delete("/serien/{serie_id}", status_code=status.HTTP_204_NO_CONTENT)

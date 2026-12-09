@@ -3,9 +3,9 @@
 Eine Serie ist die wiederkehrende Vorlage je Mannschaft (nur training/sonstiges,
 keine Spiel-Serien), aus der konkrete `termine`-Instanzen rollierend
 materialisiert werden. `start_datum` ist der Anker und definiert Wochentag UND
-Phase (nachträglich nicht änderbar — Wochentagwechsel = Serie löschen + neu
-anlegen); `intervall_wochen` den Takt (1 = wöchentlich, 2 = 14-täglich, Schema
-v121) und ist aus demselben Grund ebenfalls fix; `ende_datum` optional
+Phase; `intervall_wochen` den Takt (1 = wöchentlich, 2 = 14-täglich, Schema
+v121). Beide sind an der Serie fix — ein Wechsel teilt sie (alte endet, neue
+beginnt, s. TerminSerieRepository.teilen); `ende_datum` optional
 (offenes Ende). `materialisiert_bis` ist das Wasserzeichen
 des Generators und wird nie rückwärts bewegt, damit gelöschte/abgesagte
 Instanzen nie neu erzeugt werden.
@@ -27,7 +27,7 @@ class TerminSerie:
     treffpunkt_zeit: Optional[str]    # 'HH:MM'
     beschreibung: Optional[str]
     start_datum: str                  # 'YYYY-MM-DD' (Anker = Wochentag + Phase)
-    intervall_wochen: int             # 1 = wöchentlich, 2 = 14-täglich (fix)
+    intervall_wochen: int             # 1 = wöchentlich, 2 = 14-täglich
     ende_datum: Optional[str]         # 'YYYY-MM-DD', None = offenes Ende
     materialisiert_bis: str           # 'YYYY-MM-DD' (Wasserzeichen)
     version: int
