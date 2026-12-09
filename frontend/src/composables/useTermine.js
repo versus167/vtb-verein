@@ -49,6 +49,49 @@ export function taktLabel(intervallWochen) {
   return intervallWochen === 2 ? '14-täglich' : 'wöchentlich'
 }
 
+// ── Serien-Raster beim Bearbeiten ─────────────────────────────
+// Gegenstück zu erstes_datum_ab/erster_wochentag_ab in termin_serie_repository.py:
+// Das Frontend rechnet den ersten Termin nur zur Vorschau, maßgeblich ist das Backend.
+function lokalIso(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function isoPlusTage(iso, tage) {
+  const d = new Date(`${iso}T12:00`)
+  d.setDate(d.getDate() + tage)
+  return lokalIso(d)
+}
+
+function tageZwischen(von, bis) {
+  return Math.round((new Date(`${bis}T12:00`) - new Date(`${von}T12:00`)) / 86400000)
+}
+
+// Heute als 'YYYY-MM-DD' in Ortszeit (toISOString wäre UTC – kurz nach
+// Mitternacht noch „gestern").
+export function heuteIso() {
+  return lokalIso(new Date())
+}
+
+// 0 = Montag … 6 = Sonntag (wie Pythons date.weekday()).
+export function wochentagIndex(iso) {
+  return (new Date(`${iso}T12:00`).getDay() + 6) % 7
+}
+
+export const WOCHENTAGE = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag',
+  'Samstag', 'Sonntag'].map((label, value) => ({ label, value }))
+
+// Erster Termin der Fortsetzung ab Stichtag `ab`. Gleiches Raster: am alten Anker
+// weiterzählen (die Phase einer 14-täglichen Serie bleibt), sonst der erste
+// passende Wochentag ab dem Stichtag.
+export function ersterSerientermin(serie, ab, wochentag, takt) {
+  if (wochentag === wochentagIndex(serie.start_datum) && takt === serie.intervall_wochen) {
+    if (ab <= serie.start_datum) return serie.start_datum
+    const schritt = 7 * takt
+    return isoPlusTage(serie.start_datum, Math.ceil(tageZwischen(serie.start_datum, ab) / schritt) * schritt)
+  }
+  return isoPlusTage(ab, (wochentag - wochentagIndex(ab) + 7) % 7)
+}
+
 // „15.07." – Tag/Monat für den Datumsblock der Card.
 export function tagMonat(iso) {
   if (!iso) return ''
