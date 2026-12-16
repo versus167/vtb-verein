@@ -27,6 +27,15 @@
           label="Spielstätte *" outlined dense :loading="ladeSpielstaetten"
           use-input input-debounce="0" fill-input hide-selected
           @filter="filterSpielstaetten" @update:model-value="ortUebernehmen">
+          <!-- Die Tippsuche gibt es seit v2026.08.03, fiel aber nicht auf: Der gewählte
+               Name steht im Feld wie bei einem reinen Dropdown. Lupe + Hinweis zeigen,
+               dass man einfach lostippen kann. -->
+          <template #prepend><q-icon name="search" size="xs" /></template>
+          <template #before-options>
+            <q-item dense><q-item-section class="text-caption text-grey">
+              Tippen zum Suchen – nach Name oder Adresse
+            </q-item-section></q-item>
+          </template>
           <template #option="{ itemProps, opt }">
             <q-item v-bind="itemProps">
               <q-item-section>
