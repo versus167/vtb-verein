@@ -66,6 +66,37 @@
               <q-input v-model="form.eintrittsdatum" label="Eintrittsdatum *" outlined dense type="date" class="col" :readonly="!canWrite" />
               <q-input v-model="form.austrittsdatum" label="Austrittsdatum" outlined dense type="date" class="col" :readonly="!canWrite" />
             </div>
+            <!-- Frühere Mitgliedszeiten (#221): abgeschlossen, reine Ablage -->
+            <div v-if="vorzeiten.length" class="text-caption text-grey-8">
+              <q-icon name="history" size="xs" />
+              {{ vorzeiten.length > 1 ? 'Frühere Mitgliedszeiten' : 'Frühere Mitgliedszeit' }}:
+              <span v-for="(v, i) in vorzeiten" :key="v.id">
+                {{ i ? ' · ' : '' }}{{ datumLang(v.eintrittsdatum) || '?' }} – {{ datumLang(v.austrittsdatum) }}
+                <q-btn v-if="canDelete" flat dense round size="xs" icon="close" color="negative"
+                  @click="deleteVorzeit(v)">
+                  <q-tooltip>Vorzeit entfernen</q-tooltip>
+                </q-btn>
+              </span>
+            </div>
+            <div v-if="kannWiedereintritt" class="row items-center q-gutter-sm">
+              <q-btn flat dense no-caps color="primary" icon="login" label="Wiedereintritt erfassen"
+                :disable="stammDirty" @click="openWiedereintritt" />
+              <span v-if="stammDirty" class="text-caption text-grey-7">Erst die Stammdaten speichern.</span>
+            </div>
+            <q-banner v-if="austrittGeleert" dense rounded class="vtb-warnung">
+              <template #avatar><q-icon name="warning" /></template>
+              <div class="text-weight-medium">Wieder eingetreten?</div>
+              <div class="text-caption">
+                Dann nicht das Austrittsdatum leeren, sondern „Wiedereintritt erfassen“ nutzen.
+                Sonst gilt die Mitgliedschaft rückwirkend als durchgehend: Der Beitragslauf
+                rechnet die Monate dazwischen nach, und alte Zuordnungen laufen weiter. Nur
+                eine zurückgenommene Kündigung leert man so.
+              </div>
+              <template #action>
+                <q-btn flat dense no-caps label="Austrittsdatum zurücksetzen"
+                  @click="form.austrittsdatum = pristineForm.austrittsdatum" />
+              </template>
+            </q-banner>
             <q-banner v-if="austrittZeitraeume.length" dense rounded class="vtb-warnung">
               <template #avatar><q-icon name="warning" /></template>
               <div class="text-weight-medium">
@@ -598,6 +629,34 @@
         </q-card-actions>
       </q-card>
     </q-dialog>
+
+    <!-- Wiedereintritt (#221) -->
+    <q-dialog v-model="wiedereintrittOpen" persistent>
+      <q-card style="width:100%;max-width:520px">
+        <q-card-section class="text-h6">Wiedereintritt erfassen</q-card-section>
+        <q-card-section class="q-pt-none q-gutter-sm">
+          <div class="text-body2">
+            Bisherige Mitgliedszeit:
+            <b>{{ datumLang(pristineForm.eintrittsdatum) || '?' }} – {{ datumLang(pristineForm.austrittsdatum) }}</b>
+          </div>
+          <q-input v-model="wiedereintrittDatum" type="date" label="Neues Eintrittsdatum *"
+            outlined dense :min="tagNach(pristineForm.austrittsdatum)" />
+          <ul class="text-caption q-pl-md q-my-none">
+            <li>Die bisherige Zeit wird als frühere Mitgliedszeit abgelegt.</li>
+            <li>Noch offene Abteilungen, Funktionen und Mannschaften enden zum alten Austritt.</li>
+            <li>Die Mitgliedsnummer bleibt. Abteilungen usw. danach neu zuordnen.</li>
+            <li>Ehrungen zählen ab dem neuen Eintritt.</li>
+          </ul>
+          <div v-if="wiedereintrittError" class="text-negative text-caption">{{ wiedereintrittError }}</div>
+        </q-card-section>
+        <q-separator />
+        <q-card-actions align="right">
+          <q-btn flat label="Abbrechen" v-close-popup />
+          <q-btn label="Wiedereintritt erfassen" color="primary" unelevated
+            :loading="wiedereintrittSaving" @click="saveWiedereintritt" />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
   </q-dialog>
 </template>
 
@@ -610,7 +669,7 @@ import { useAuthStore } from 'src/stores/auth'
 import { ibanRule, normalizeIban, isValidIban } from 'src/utils/iban'
 import { proposeAufnahmegebuehr } from 'src/utils/aufnahmegebuehr'
 import { alterAus } from 'src/utils/datetime'
-import { datumLang, istBeendet, istKuenftig, istLaufend, monatsErster, monatsErsteAuswahl, vortag } from 'src/utils/zeitraum'
+import { datumLang, heuteIso, istBeendet, istKuenftig, istLaufend, monatsErster, monatsErsteAuswahl, vortag } from 'src/utils/zeitraum'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -762,6 +821,106 @@ async function ladeAustrittsWarnung(neu, alt) {
 watch(() => [form.value.austrittsdatum, pristineForm.value.austrittsdatum],
   ([neu, alt]) => ladeAustrittsWarnung(neu, alt))
 
+// ── Wiedereintritt / frühere Mitgliedszeiten (#221) ──────────
+// Ein Mitglied führt nur EINE laufende Zeit. Wer wieder eintritt, bekommt eine
+// neue; die alte wandert serverseitig in die Vorzeiten, offene Zuordnungen enden
+// zum alten Austritt (sonst liefen sie und der Beitrag durch die Lücke weiter).
+const vorzeiten = ref([])
+const wiedereintrittOpen = ref(false)
+const wiedereintrittDatum = ref(null)
+const wiedereintrittSaving = ref(false)
+const wiedereintrittError = ref('')
+
+// Angeboten wird er nur auf dem gespeicherten Stand: Erst ein gesichertes
+// Austrittsdatum macht aus jemandem einen Ausgetretenen.
+const kannWiedereintritt = computed(() =>
+  !isNewLocal.value && canWrite.value && !!pristineForm.value.austrittsdatum)
+
+// Ein bereits vergangener Austritt wird im Formular geleert – fast immer ein
+// Wiedereintritt im falschen Gewand. Ein künftiger Austritt (Kündigung zum
+// Jahresende) darf dagegen still zurückgenommen werden.
+const austrittGeleert = computed(() => {
+  const alt = pristineForm.value.austrittsdatum
+  return !isNewLocal.value && !!alt && !form.value.austrittsdatum
+    && alt.slice(0, 10) < heuteIso()
+})
+
+/** Der Tag nach einem ISO-Datum (YYYY-MM-DD), '' bei leerem Wert. */
+function tagNach(iso) {
+  if (!iso) return ''
+  const [j, m, t] = iso.slice(0, 10).split('-').map(Number)
+  const d = new Date(j, m - 1, t + 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+async function loadVorzeiten() {
+  const id = getMitgliedId()
+  vorzeiten.value = []
+  if (id == null) return
+  try {
+    const { data } = await api.get(`/api/mitglieder/${id}/vorzeiten`)
+    vorzeiten.value = data
+  } catch {
+    // Reine Zusatzanzeige – darf die Stammdaten nicht blockieren.
+  }
+}
+
+function openWiedereintritt() {
+  const fruehester = tagNach(pristineForm.value.austrittsdatum)
+  const vorschlag = monatsErster()
+  wiedereintrittDatum.value = vorschlag >= fruehester ? vorschlag : fruehester
+  wiedereintrittError.value = ''
+  wiedereintrittOpen.value = true
+}
+
+async function saveWiedereintritt() {
+  wiedereintrittError.value = ''
+  if (!wiedereintrittDatum.value) {
+    wiedereintrittError.value = 'Bitte das neue Eintrittsdatum angeben.'
+    return
+  }
+  wiedereintrittSaving.value = true
+  try {
+    const { data } = await api.post(`/api/mitglieder/${getMitgliedId()}/wiedereintritt`, {
+      eintrittsdatum: wiedereintrittDatum.value,
+      expected_version: pristineForm.value.version,
+    })
+    wiedereintrittOpen.value = false
+    dirty.value = true
+    const anzahl = Object.values(data.beendet ?? {}).reduce((a, b) => a + b, 0)
+    $q.notify({
+      type: 'positive',
+      message: 'Wiedereintritt erfasst',
+      caption: anzahl
+        ? `${anzahl} offene Zuordnung${anzahl > 1 ? 'en' : ''} zum alten Austritt beendet – bitte neu zuordnen.`
+        : 'Abteilungen usw. bitte neu zuordnen.',
+    })
+    await loadAll()
+  } catch (e) {
+    wiedereintrittError.value = e.response?.data?.detail || 'Fehler beim Speichern'
+  } finally {
+    wiedereintrittSaving.value = false
+  }
+}
+
+function deleteVorzeit(v) {
+  $q.dialog({
+    title: 'Vorzeit entfernen',
+    message: `Frühere Mitgliedszeit „${datumLang(v.eintrittsdatum) || '?'} – ${datumLang(v.austrittsdatum)}" entfernen? `
+      + 'Ein- und Austrittsdatum des Mitglieds bleiben dabei unverändert.',
+    cancel: true, persistent: true,
+  }).onOk(async () => {
+    try {
+      await api.delete(`/api/mitglieder/${getMitgliedId()}/vorzeiten/${v.id}`)
+      dirty.value = true
+      await loadVorzeiten()
+      $q.notify({ type: 'positive', message: 'Vorzeit entfernt' })
+    } catch (e) {
+      $q.notify({ type: 'negative', message: e.response?.data?.detail || 'Fehler beim Entfernen' })
+    }
+  })
+}
+
 /** Vorschlag: der Erste des laufenden Monats, sonst der früheste zulässige. */
 function vorgeschlagenerStichtag(optionen) {
   const dieserMonat = monatsErster()
@@ -841,6 +1000,7 @@ watch(() => props.modelValue, (open) => {
   if (props.isNew) {
     // Neu-Anlage: nur Stammdaten, noch keine mitglied_id → nichts zu laden.
     form.value = emptyForm()
+    vorzeiten.value = []
     snapshotForm()
   } else if (getMitgliedId() != null) {
     loadAll()
@@ -889,6 +1049,7 @@ async function loadAll() {
   if (canSeeFinanzen.value) {
     loadFinanzen()
   }
+  loadVorzeiten()
 }
 
 // Beiträge/Gebühren der Person (read-only) – fehlertolerant nachladen.
