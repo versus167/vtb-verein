@@ -199,6 +199,31 @@ def _struktur(db):
     return ergebnis
 
 
+# ------------------------------------------------------------------ Statistik
+def test_statistik_zaehlt_ein_und_austritte_der_vorzeit(db, mitglied):
+    """Der alte Austritt ist in seinem Jahr passiert – er zählt weiter, obwohl das
+    Mitglied nach dem Wiedereintritt kein Austrittsdatum mehr trägt."""
+    from datetime import date
+    jahr = date.today().year
+    with db.cursor() as cur:
+        cur.execute("UPDATE mitglied SET austrittsdatum=%s WHERE id=%s",
+                    (f'{jahr}-01-31', mitglied['id']))
+    stat = db.statistik
+
+    def zahlen():
+        k = stat.kpis()
+        e = {r['periode']: r for r in stat.mitglieder_entwicklung('jahr', 12)}
+        return (k['eintritte_jahr'], k['austritte_jahr'],
+                e[str(jahr)]['eintritte'], e[str(jahr)]['austritte'])
+
+    vorher = zahlen()
+    db.mitglied_vorzeiten.wiedereintritt(
+        mitglied['id'], f'{jahr}-02-01', mitglied['version'], updated_by='pfleger')
+    nachher = zahlen()
+    # Austritt bleibt gezählt (jetzt über die Vorzeit), der neue Eintritt kommt dazu.
+    assert nachher == (vorher[0] + 1, vorher[1], vorher[2] + 1, vorher[3])
+
+
 def test_migration_baut_dieselbe_struktur_wie_der_frischaufbau(db):
     vorher = _struktur(db)
     assert ('created_at', 'timestamp with time zone', 'NO') in vorher[0]
