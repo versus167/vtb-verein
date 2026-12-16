@@ -156,6 +156,12 @@
         <b>Personen</b> ist die Mitgliederverwaltung: anlegen, suchen, Stammdaten und
         Zuordnungen zu Abteilungen und Mannschaften pflegen.
       </p>
+      <p>
+        Tritt jemand nach einem Austritt wieder ein, nutze in den Stammdaten
+        <b>„Wiedereintritt erfassen“</b>, statt das Austrittsdatum zu leeren: Die
+        bisherige Zeit bleibt als frühere Mitgliedszeit sichtbar, alte Zuordnungen enden
+        zum Austritt, und für die Zeit dazwischen werden keine Beiträge berechnet.
+      </p>
       <p class="text-caption text-grey">
         Gelöscht wird hier nie wirklich — Einträge wandern in den Papierkorb und bleiben
         nachvollziehbar.
