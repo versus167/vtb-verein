@@ -646,6 +646,11 @@
             <li>Noch offene Abteilungen, Funktionen und Mannschaften enden zum alten Austritt.</li>
             <li>Die Mitgliedsnummer bleibt. Abteilungen usw. danach neu zuordnen.</li>
             <li>Ehrungen zählen ab dem neuen Eintritt.</li>
+            <li v-if="pristineForm.zahlungsart === 'lastschrift'">
+              SEPA: Liegt der letzte Einzug mehr als 36 Monate zurück, ist das alte Mandat
+              verfallen. Dann wird ein neues mit neuer Referenz und dem neuen Eintritt als
+              Mandatsdatum angelegt. Es muss unterschrieben vorliegen.
+            </li>
           </ul>
           <div v-if="wiedereintrittError" class="text-negative text-caption">{{ wiedereintrittError }}</div>
         </q-card-section>
@@ -895,6 +900,18 @@ async function saveWiedereintritt() {
         ? `${anzahl} offene Zuordnung${anzahl > 1 ? 'en' : ''} zum alten Austritt beendet – bitte neu zuordnen.`
         : 'Abteilungen usw. bitte neu zuordnen.',
     })
+    if (data.mandat?.neu) {
+      // Bleibt stehen, bis man es wegklickt: ohne unterschriebenes Mandat kein Einzug.
+      $q.notify({
+        type: 'warning',
+        timeout: 0,
+        actions: [{ label: 'OK', color: 'dark' }],
+        message: `Neues SEPA-Mandat ${data.mandat.mandatsref} ab ${datumLang(data.mandat.mandatsdatum)}`,
+        caption: `Letzter Einzug ${datumLang(data.mandat.letzter_einzug)}, also mehr als 36 Monate her. `
+          + 'Das alte Mandat ist verfallen. Das neue bitte unterschreiben lassen. '
+          + 'Es geht mit dem nächsten Einzug bzw. Fibu-Export hinaus.',
+      })
+    }
     await loadAll()
   } catch (e) {
     wiedereintrittError.value = e.response?.data?.detail || 'Fehler beim Speichern'

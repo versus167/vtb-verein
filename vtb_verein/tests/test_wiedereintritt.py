@@ -16,7 +16,9 @@ if str(_ROOT) not in sys.path:
 import pytest  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 
-from app.services.mitgliedschaft import pruefe_wiedereintritt  # noqa: E402
+from app.services.mitgliedschaft import (  # noqa: E402
+    mandat_verfallen, neue_mandatsreferenz, pruefe_wiedereintritt,
+)
 
 
 # ------------------------------------------------------------------ Fachregel
@@ -52,6 +54,30 @@ def test_neues_eintrittsdatum_muss_ein_datum_sein(neu, text):
 
 
 # ------------------------------------------------------------------ Endpunkte
+# ---------------------------------------------------------------- SEPA-Mandat
+@pytest.mark.parametrize('letzter, stichtag, verfallen', [
+    ('2024-12-31', '2027-12-31', False),   # genau 36 Monate: noch gültig
+    ('2024-12-31', '2028-01-01', True),    # mehr als 36 Monate
+    ('2023-11-15', '2026-11-15', False),
+    ('2023-11-15', '2026-11-16', True),
+    ('2024-02-29', '2027-02-28', False),   # Schalttag → Monatsletzter
+    ('2024-02-29', '2027-03-01', True),
+    (None, '2028-01-01', False),           # ohne Datum keine Aussage
+    ('', '2028-01-01', False),
+])
+def test_mandat_verfaellt_nach_mehr_als_36_monaten(letzter, stichtag, verfallen):
+    assert mandat_verfallen(letzter, stichtag) is verfallen
+
+
+def test_neue_mandatsreferenz_zaehlt_die_mitgliedszeit_und_weicht_aus():
+    assert neue_mandatsreferenz('4711', 2, set()) == '4711-2'
+    assert neue_mandatsreferenz('4711', 3, set()) == '4711-3'
+    # schon vergeben (Import/Handpflege) → weiterzählen
+    assert neue_mandatsreferenz('4711', 2, {'4711-2', '4711-3'}) == '4711-4'
+    # nie „-1": das erste Mandat trug die nackte Basis
+    assert neue_mandatsreferenz('4711', 1, set()) == '4711-2'
+
+
 _ADMIN = SimpleNamespace(role='admin', username='chef', id=1,
                          has_permission=lambda p: True,
                          has_permission_global=lambda p: True,
@@ -59,7 +85,9 @@ _ADMIN = SimpleNamespace(role='admin', username='chef', id=1,
 
 
 def _db(ergebnis=None, fehler=None, vorhanden=True):
-    from app.db.mitglied_vorzeit_repository import MitgliedVorzeit, WiedereintrittErgebnis
+    from app.db.mitglied_vorzeit_repository import (
+        MandatBeimWiedereintritt, MitgliedVorzeit, WiedereintrittErgebnis,
+    )
     from app.models.mitglied import Mitglied
     aufrufe = []
 
@@ -76,7 +104,10 @@ def _db(ergebnis=None, fehler=None, vorhanden=True):
             return WiedereintrittErgebnis(
                 vorzeit=MitgliedVorzeit(id=1, mitglied_id=mid, eintrittsdatum='2010-01-01',
                                         austrittsdatum='2024-12-31'),
-                beendet={'mitglied_abteilung': 2})
+                beendet={'mitglied_abteilung': 2},
+                mandat=MandatBeimWiedereintritt(
+                    neu=True, mandatsref='4711-2', mandatsdatum='2028-01-01',
+                    letzter_einzug='2024-12-31', alte_mandatsref='4711'))
         return None
 
     return SimpleNamespace(
@@ -99,6 +130,8 @@ def test_endpunkt_liefert_mitglied_vorzeit_und_beendete_zuordnungen():
     assert antwort['mitglied']['eintrittsdatum'] == '2026-03-01'
     assert antwort['vorzeit']['austrittsdatum'] == '2024-12-31'
     assert antwort['beendet'] == {'mitglied_abteilung': 2}
+    assert antwort['mandat']['neu'] is True
+    assert antwort['mandat']['mandatsref'] == '4711-2'
 
 
 @pytest.mark.parametrize('db_args, code', [

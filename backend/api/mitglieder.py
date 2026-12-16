@@ -214,7 +214,9 @@ def wiedereintritt(mitglied_id: int, data: Wiedereintritt, user: CurrentUser, db
     die bisher nur der Vereinsaustritt gekappt hat – liefen rückwirkend weiter. Die
     Aktion legt deshalb die alte Zeit als Vorzeit ab, beendet die offenen Zuordnungen
     zum alten Austritt (auch abteilungsübergreifend: sie waren mit dem Austritt
-    ohnehin vorbei, das wird nur ausdrücklich) und beginnt eine neue Zeit.
+    ohnehin vorbei, das wird nur ausdrücklich) und beginnt eine neue Zeit. Bei
+    Lastschrift-Zahlern wird nach mehr als 36 Monaten ohne Einzug ein neues
+    SEPA-Mandat angelegt (s. ``MitgliedVorzeitRepository._mandat``).
     """
     _require_write(user)
     require_mitglied(user, db, mitglied_id, Permission.PERSONEN_WRITE)
@@ -234,6 +236,8 @@ def wiedereintritt(mitglied_id: int, data: Wiedereintritt, user: CurrentUser, db
         'mitglied': asdict(db.get_mitglied(mitglied_id)),
         'vorzeit': asdict(ergebnis.vorzeit),
         'beendet': ergebnis.beendet,
+        # Lastschrift-Zahler: altes Mandat festgeschrieben oder neues angelegt (36 Monate).
+        'mandat': asdict(ergebnis.mandat) if ergebnis.mandat else None,
     }
 
 

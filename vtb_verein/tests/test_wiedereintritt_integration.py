@@ -40,7 +40,9 @@ def clean(db):
                 "mitglied_abteilung, mitglied_abteilung_history, "
                 "mitglied_funktion, mitglied_funktion_history, "
                 "mitglied_mannschaft, mitglied_mannschaft_history, "
-                "mannschaft, mannschaft_history RESTART IDENTITY CASCADE")
+                "mannschaft, mannschaft_history, "
+                "sepa_lauf_position, sepa_lauf_position_history, "
+                "sepa_lauf, sepa_lauf_history RESTART IDENTITY CASCADE")
             cur.execute("DELETE FROM mitglied_history WHERE nachname='Wiedertest'")
             cur.execute("DELETE FROM mitglied WHERE nachname='Wiedertest'")
             cur.execute("DELETE FROM abteilung WHERE name='Wieder-Abt'")
@@ -197,6 +199,81 @@ def _struktur(db):
                     "AND NOT tgisinternal ORDER BY tgname")
         ergebnis.append([r['tgname'] for r in cur.fetchall()])
     return ergebnis
+
+
+# ---------------------------------------------------------------- SEPA-Mandat
+def _sepa_einzug(db, mitglied_id, ausfuehrung, zurueckgenommen=False):
+    with db.cursor() as cur:
+        cur.execute(
+            "INSERT INTO sepa_lauf (dateiname,message_id,ausfuehrungsdatum,glaeubiger_id,"
+            "glaeubiger_name,glaeubiger_iban,deleted_at,created_by) "
+            "VALUES ('x.xml',%s,%s,'DE98ZZZ09999999999','VTB','DE02120300000000202051',%s,'t') "
+            "RETURNING id",
+            (f'M{ausfuehrung}', ausfuehrung, '2025-01-01' if zurueckgenommen else None))
+        lauf = cur.fetchone()['id']
+        cur.execute(
+            "INSERT INTO sepa_lauf_position (sepa_lauf_id,quelle_typ,quelle_id,mitglied_id,"
+            "betrag_cent,end_to_end_id,mandatsref,mandatsdatum,iban,kontoinhaber,created_by) "
+            "VALUES (%s,'beitrag',%s,%s,1000,'4711-x','4711','2010-04-01',"
+            "'DE02120300000000202051','Willi Wiedertest','t')",
+            (lauf, lauf, mitglied_id))   # je Lauf ein anderer Posten
+
+
+def _mandat_am_mitglied(db, mitglied_id):
+    m = db.get_mitglied(mitglied_id)
+    return m.sepa_mandatsref, m.sepa_mandatsdatum
+
+
+def test_gueltiges_mandat_wird_festgeschrieben(db, mitglied):
+    """Ohne gespeicherte Werte leiten SEPA-Lauf/FBASC das Datum aus dem Eintritt ab –
+    nach dem Wiedereintritt wäre das still ein anderes Mandat. Deshalb bleibt das
+    alte ausdrücklich stehen."""
+    erg = db.mitglied_vorzeiten.wiedereintritt(
+        mitglied['id'], '2027-12-31', mitglied['version'], updated_by='pfleger')
+    assert erg.mandat.neu is False
+    assert erg.mandat.letzter_einzug == AUSTRITT        # kein SEPA-Lauf → Austritt
+    assert _mandat_am_mitglied(db, mitglied['id']) == ('4711', '2010-04-01')
+
+
+def test_nach_mehr_als_36_monaten_neues_mandat(db, mitglied):
+    erg = db.mitglied_vorzeiten.wiedereintritt(
+        mitglied['id'], '2028-01-01', mitglied['version'], updated_by='pfleger')
+    assert erg.mandat.neu is True
+    assert erg.mandat.alte_mandatsref == '4711'
+    assert _mandat_am_mitglied(db, mitglied['id']) == ('4711-2', '2028-01-01')
+
+
+def test_letzter_sepa_einzug_ist_der_bezug(db, mitglied):
+    """Jahresbeitrag im November eingezogen, Austritt zum Jahresende: Die Frist läuft
+    ab dem Einzug, nicht ab dem Austritt. Ein zurückgenommener Lauf zählt nicht."""
+    _sepa_einzug(db, mitglied['id'], '2021-11-15')
+    _sepa_einzug(db, mitglied['id'], '2023-11-15')
+    _sepa_einzug(db, mitglied['id'], '2024-11-15', zurueckgenommen=True)
+    erg = db.mitglied_vorzeiten.wiedereintritt(
+        mitglied['id'], '2026-12-01', mitglied['version'], updated_by='pfleger')
+    assert erg.mandat.letzter_einzug == '2023-11-15'
+    assert erg.mandat.neu is True
+    assert _mandat_am_mitglied(db, mitglied['id']) == ('4711-2', '2026-12-01')
+
+
+def test_vergebene_referenz_wird_uebersprungen(db, mitglied):
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO mitglied (mitgliedsnummer,vorname,nachname,zahlungsart,"
+                    "sepa_mandatsref,created_by,updated_by) "
+                    "VALUES (9999,'Anna','Wiedertest','lastschrift','4711-2','t','t')")
+    db.mitglied_vorzeiten.wiedereintritt(
+        mitglied['id'], '2028-01-01', mitglied['version'], updated_by='pfleger')
+    assert _mandat_am_mitglied(db, mitglied['id'])[0] == '4711-3'
+
+
+def test_ueberweiser_behaelt_seine_daten(db, mitglied):
+    with db.cursor() as cur:
+        cur.execute("UPDATE mitglied SET zahlungsart='ueberweisung' WHERE id=%s",
+                    (mitglied['id'],))
+    erg = db.mitglied_vorzeiten.wiedereintritt(
+        mitglied['id'], '2028-01-01', mitglied['version'], updated_by='pfleger')
+    assert erg.mandat is None
+    assert _mandat_am_mitglied(db, mitglied['id']) == (None, None)
 
 
 # ------------------------------------------------------------------ Statistik

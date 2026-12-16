@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from app.db.base_repository import BaseRepository
-from app.services.mitgliedschaft import pruefe_wiedereintritt
+from app.services.mitgliedschaft import (
+    mandat_verfallen, neue_mandatsreferenz, pruefe_wiedereintritt,
+)
 
 
 @dataclass
@@ -27,10 +29,22 @@ class MitgliedVorzeit:
 
 
 @dataclass
+class MandatBeimWiedereintritt:
+    """Was mit dem SEPA-Mandat eines Lastschrift-Zahlers passiert ist."""
+    neu: bool                       # True = neues Mandat angelegt (altes verfallen)
+    mandatsref: Optional[str]
+    mandatsdatum: Optional[str]
+    letzter_einzug: Optional[str]   # Bezugsdatum der 36-Monats-Frist
+    alte_mandatsref: Optional[str] = None
+
+
+@dataclass
 class WiedereintrittErgebnis:
     vorzeit: MitgliedVorzeit
     # Je Zuordnungs-Tabelle, wie viele offene Zeilen zum alten Austritt beendet wurden.
     beendet: dict[str, int] = field(default_factory=dict)
+    # Nur bei zahlungsart='lastschrift', sonst None.
+    mandat: Optional[MandatBeimWiedereintritt] = None
 
 
 # Zuordnungen, die heute nur IMPLIZIT über das Vereins-Austrittsdatum enden: Beitrag
@@ -87,7 +101,8 @@ class MitgliedVorzeitRepository(BaseRepository):
         1. die bisherige Zeit (Eintritt–Austritt) als Vorzeit ablegen,
         2. offene Abteilungs-/Funktions-/Mannschafts-Zuordnungen zum alten Austritt
            beenden (s. ``_ZUORDNUNGS_TABELLEN``),
-        3. am Mitglied das neue Eintrittsdatum setzen und den Austritt leeren.
+        3. am Mitglied das neue Eintrittsdatum setzen und den Austritt leeren,
+        4. bei Lastschrift-Zahlern das SEPA-Mandat klären (s. ``_mandat``).
 
         Die Mitgliedsnummer bleibt – es ist dieselbe Person. Neue Zuordnungen legt man
         danach wie bei einem Neueintritt an.
@@ -97,7 +112,8 @@ class MitgliedVorzeitRepository(BaseRepository):
         """
         with self.cursor() as cur:
             cur.execute(
-                "SELECT eintrittsdatum, austrittsdatum, version FROM mitglied "
+                "SELECT eintrittsdatum, austrittsdatum, version, mitgliedsnummer, "
+                "zahlungsart, sepa_mandatsref, sepa_mandatsdatum FROM mitglied "
                 "WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
                 (mitglied_id,),
             )
@@ -137,19 +153,94 @@ class MitgliedVorzeitRepository(BaseRepository):
                 )
                 beendet[tabelle] = cur.rowcount
 
+            mandat = self._mandat(cur, mitglied_id, m, austritt, neu)
+
             cur.execute(
                 """
                 UPDATE mitglied
                 SET eintrittsdatum = %s,
                     austrittsdatum = NULL,
+                    sepa_mandatsref = %s,
+                    sepa_mandatsdatum = %s,
                     version = version + 1,
                     updated_at = CURRENT_TIMESTAMP,
                     updated_by = %s
                 WHERE id = %s
                 """,
-                (neu, updated_by, mitglied_id),
+                (neu,
+                 mandat.mandatsref if mandat else m['sepa_mandatsref'],
+                 mandat.mandatsdatum if mandat else m['sepa_mandatsdatum'],
+                 updated_by, mitglied_id),
             )
 
             cur.execute(self._SELECT + " WHERE id = %s", (vorzeit_id,))
             return WiedereintrittErgebnis(
-                vorzeit=MitgliedVorzeit(**dict(cur.fetchone())), beendet=beendet)
+                vorzeit=MitgliedVorzeit(**dict(cur.fetchone())), beendet=beendet,
+                mandat=mandat)
+
+    @staticmethod
+    def _mandat(cur, mitglied_id: int, m: dict, austritt: str,
+                neu: str) -> Optional[MandatBeimWiedereintritt]:
+        """SEPA-Mandat beim Wiedereintritt – nur für Lastschrift-Zahler.
+
+        Fehlt Referenz oder Datum am Mitglied, leiten SEPA-Lauf und FBASC-Export sie
+        ab (Mitgliedsnummer bzw. **Eintrittsdatum**). Das neue Eintrittsdatum würde
+        also still zum Datum eines Mandats, das nie neu unterschrieben wurde. Deshalb
+        wird hier immer ausdrücklich gespeichert:
+
+        - **Mandat noch gültig** (≤ 36 Monate seit dem letzten Einzug): die bisherigen,
+          ggf. abgeleiteten Werte festschreiben – es bleibt dasselbe Mandat.
+        - **verfallen**: neues Mandat mit neuer Referenz (``<Nummer>-<Zeit-Nr.>``) und
+          dem neuen Eintrittsdatum als Mandatsdatum. Beides geht mit dem nächsten
+          SEPA-Lauf und FBASC-Export hinaus (dort Feld 47/48 → hmd überschreibt).
+
+        Letzter Einzug = jüngster nicht zurückgenommener SEPA-Lauf mit einem Posten des
+        Mitglieds; ohne einen solchen der alte Austritt (bis dahin lief der Beitrag).
+        """
+        if (m['zahlungsart'] or '').strip() != 'lastschrift':
+            return None
+        nummer = m['mitgliedsnummer']
+        alt_ref = (m['sepa_mandatsref'] or '').strip() or (
+            str(nummer) if nummer is not None else None)
+        alt_datum = ((m['sepa_mandatsdatum'] or '').strip()
+                     or (m['eintrittsdatum'] or '').strip())[:10] or None
+
+        cur.execute(
+            """
+            SELECT MAX(LEFT(l.ausfuehrungsdatum, 10)) AS letzter
+            FROM sepa_lauf_position p
+            JOIN sepa_lauf l ON l.id = p.sepa_lauf_id
+            WHERE p.mitglied_id = %s
+              AND p.deleted_at IS NULL AND l.deleted_at IS NULL
+            """,
+            (mitglied_id,),
+        )
+        letzter = cur.fetchone()['letzter'] or austritt
+
+        if not mandat_verfallen(letzter, neu):
+            return MandatBeimWiedereintritt(
+                neu=False, mandatsref=alt_ref, mandatsdatum=alt_datum,
+                letzter_einzug=letzter, alte_mandatsref=alt_ref)
+
+        basis = str(nummer) if nummer is not None else alt_ref
+        if not basis:
+            # Weder Nummer noch Referenz – nichts, woraus sich ein Mandat bilden ließe;
+            # der SEPA-Lauf weist das Mitglied ohnehin als nicht einziehbar aus.
+            return MandatBeimWiedereintritt(
+                neu=False, mandatsref=None, mandatsdatum=alt_datum,
+                letzter_einzug=letzter)
+        cur.execute(
+            "SELECT COUNT(*) AS n FROM mitglied_vorzeit "
+            "WHERE mitglied_id = %s AND deleted_at IS NULL",
+            (mitglied_id,),
+        )
+        laufende_nr = cur.fetchone()['n'] + 1   # Vorzeiten (inkl. der neuen) + jetzt
+        cur.execute(
+            "SELECT DISTINCT sepa_mandatsref AS ref FROM mitglied "
+            "WHERE sepa_mandatsref LIKE %s",
+            (basis.replace('%', r'\%').replace('_', r'\_') + '-%',),
+        )
+        vergeben = {r['ref'] for r in cur.fetchall()} | {alt_ref or ''}
+        return MandatBeimWiedereintritt(
+            neu=True, mandatsref=neue_mandatsreferenz(basis, laufende_nr, vergeben),
+            mandatsdatum=neu, letzter_einzug=letzter, alte_mandatsref=alt_ref)
