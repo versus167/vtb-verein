@@ -160,7 +160,10 @@
         Tritt jemand nach einem Austritt wieder ein, nutze in den Stammdaten
         <b>„Wiedereintritt erfassen“</b>, statt das Austrittsdatum zu leeren: Die
         bisherige Zeit bleibt als frühere Mitgliedszeit sichtbar, alte Zuordnungen enden
-        zum Austritt, und für die Zeit dazwischen werden keine Beiträge berechnet.
+        zum Austritt, und für die Zeit dazwischen werden keine Beiträge berechnet. Die
+        Abteilungen vom Austrittstag sind dabei schon angehakt und werden ab dem neuen
+        Eintritt wieder zugeordnet. Funktionen, Mannschaften und „passiv“ trägst du
+        danach bei Bedarf neu ein.
         Der alte Austritt zählt in der Statistik weiter in seinem Jahr. Liegt bei
         Lastschrift der letzte Einzug mehr als 36 Monate zurück, ist das alte SEPA-Mandat
         verfallen: Die App legt dann ein neues an (neue Referenz, Datum = neuer Eintritt),
