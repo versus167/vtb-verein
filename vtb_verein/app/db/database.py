@@ -16,7 +16,7 @@ from psycopg.rows import dict_row
 
 from app.db.base_repository import in_sammeltransaktion
 
-SCHEMA_VERSION = 127
+SCHEMA_VERSION = 128
 
 
 # ---------------------------------------------------------------------------
@@ -3126,6 +3126,65 @@ _CLUBDECKEL_MELDUNG_INDEXES = (
 
 
 # ============================================================================
+# Frühere Mitgliedszeiten (Schema v128, Ticket #221)
+# ----------------------------------------------------------------------------
+# Ein Mitglied führt genau EIN laufendes Paar eintrittsdatum/austrittsdatum – daran
+# hängen Beitragslauf, Statistik, Ehrungen und die Zuordnungs-Prüfungen. Tritt jemand
+# nach einem Austritt erneut ein, wandert das abgeschlossene Paar hierher, und am
+# Mitglied beginnt eine neue Zeit. So bleibt das laufende Modell unverändert, und die
+# Vorzeit geht nicht in der History unter.
+#
+# Bewusst nur Ablage: Weder Beitrag noch Statistik noch Ehrungen lesen diese Tabelle
+# (Ehrungen zählen ab dem letzten Eintritt – so entschieden). Soft-Delete + History
+# wie jede Stammdaten-Tabelle; Prune über PRUNE_REGISTRY und die Austritts-Regel.
+_MITGLIED_VORZEIT_COLS = (
+    "id, version, mitglied_id, eintrittsdatum, austrittsdatum, "
+    "created_at, created_by, updated_at, updated_by, deleted_at, deleted_by"
+)
+_MITGLIED_VORZEIT_VALS = ", ".join(
+    "NEW." + c.strip() for c in _MITGLIED_VORZEIT_COLS.split(","))
+
+_DDL_MITGLIED_VORZEIT = """
+    CREATE TABLE IF NOT EXISTS mitglied_vorzeit (
+      id              SERIAL PRIMARY KEY,
+      mitglied_id     INTEGER NOT NULL REFERENCES mitglied(id),
+      eintrittsdatum  TEXT,
+      austrittsdatum  TEXT NOT NULL,
+      version         INTEGER NOT NULL DEFAULT 1,
+      created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_by      TEXT,
+      updated_at      TEXT,
+      updated_by      TEXT,
+      deleted_at      TEXT,
+      deleted_by      TEXT
+    );
+    CREATE TABLE IF NOT EXISTS mitglied_vorzeit_history (
+      id INTEGER NOT NULL, version INTEGER NOT NULL,
+      mitglied_id INTEGER, eintrittsdatum TEXT, austrittsdatum TEXT,
+      created_at TEXT, created_by TEXT, updated_at TEXT, updated_by TEXT,
+      deleted_at TEXT, deleted_by TEXT,
+      PRIMARY KEY (id, version)
+    );
+"""
+
+_FN_MITGLIED_VORZEIT_AUDIT_INSERT, _FN_MITGLIED_VORZEIT_AUDIT_UPDATE = _audit_fns(
+    "mitglied_vorzeit", _MITGLIED_VORZEIT_COLS, _MITGLIED_VORZEIT_VALS)
+
+_MITGLIED_VORZEIT_TRIGGERS = (
+    ('trig_mitglied_vorzeit_audit_insert', 'INSERT', 'mitglied_vorzeit',
+     'fn_mitglied_vorzeit_audit_insert'),
+    ('trig_mitglied_vorzeit_audit_update', 'UPDATE', 'mitglied_vorzeit',
+     'fn_mitglied_vorzeit_audit_update'),
+)
+
+_MITGLIED_VORZEIT_INDEXES = (
+    ("idx_mitglied_vorzeit_mitglied_id", "mitglied_vorzeit(mitglied_id)"),
+    ("idx_mitglied_vorzeit_deleted_at",  "mitglied_vorzeit(deleted_at)"),
+    ("idx_mitglied_vorzeit_history_id",  "mitglied_vorzeit_history(id)"),
+)
+
+
+# ============================================================================
 # Mannschafts-Termine (Schema v68, Spielbetrieb Etappe 1, #95)
 # ----------------------------------------------------------------------------
 # Termine (Training/Spiel/Sonstiges) je Mannschaft. Zugriff über die Kader-ACL
@@ -4410,6 +4469,7 @@ class Database:
             125: self._migrate_v124_to_v125,
             126: self._migrate_v125_to_v126,
             127: self._migrate_v126_to_v127,
+            128: self._migrate_v127_to_v128,
         }
         for target in range(current_version + 1, SCHEMA_VERSION + 1):
             fn = migration_map.get(target)
@@ -9440,6 +9500,29 @@ class Database:
             self._normalize_audit_timestamps(cur)
             cur.execute("UPDATE schema_version SET version = 127 WHERE id = 1")
 
+    def _migrate_v127_to_v128(self) -> None:
+        """Frühere Mitgliedszeiten: `mitglied_vorzeit` (+History), Ticket #221.
+
+        Reines DDL ohne Datenübernahme – wer schon einmal ausgetreten und wieder
+        eingetreten ist, steht so nur in `mitglied_history`, und daraus lässt sich eine
+        Vorzeit nicht sicher von einer bloßen Datumskorrektur unterscheiden.
+        DDL/Trigger/Indexe aus denselben Konstanten wie der Frischaufbau.
+        """
+        with self.cursor() as cur:
+            cur.execute(_DDL_MITGLIED_VORZEIT)
+            cur.execute(_FN_MITGLIED_VORZEIT_AUDIT_INSERT)
+            cur.execute(_FN_MITGLIED_VORZEIT_AUDIT_UPDATE)
+            for name, event, table, fn in _MITGLIED_VORZEIT_TRIGGERS:
+                cur.execute(f"DROP TRIGGER IF EXISTS {name} ON {table}")
+                cur.execute(
+                    f"CREATE TRIGGER {name} AFTER {event} ON {table} "
+                    f"FOR EACH ROW EXECUTE FUNCTION {fn}()"
+                )
+            for name, target in _MITGLIED_VORZEIT_INDEXES:
+                cur.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {target}")
+            self._normalize_audit_timestamps(cur)
+            cur.execute("UPDATE schema_version SET version = 128 WHERE id = 1")
+
     @staticmethod
     def _seed_spielstaette_platzhalter(cur) -> None:
         """Die beiden Platzhalter-Spielstätten anlegen – idempotent.
@@ -10834,6 +10917,8 @@ class Database:
         # Meldung von Fremdbuchungen (Schema v127): Warteschlange für den Sidecar.
         # DDL geteilt mit Migration v126→v127.
         cur.execute(_DDL_CLUBDECKEL_MELDUNG)
+        # Frühere Mitgliedszeiten (Schema v128, #221). DDL geteilt mit v127→v128.
+        cur.execute(_DDL_MITGLIED_VORZEIT)
         # Web-Push-Subscriptions (Schema v67): geräte-gebundene Push-Abos +History.
         # DDL geteilt mit Migration v66→v67.
         cur.execute(_DDL_PUSH_SUBSCRIPTIONS)
@@ -11088,6 +11173,8 @@ class Database:
         cur.execute(_FN_PUSH_SUBSCRIPTIONS_AUDIT_UPDATE)
         cur.execute(_FN_WEBAUTHN_CREDENTIAL_AUDIT_INSERT)
         cur.execute(_FN_WEBAUTHN_CREDENTIAL_AUDIT_UPDATE)
+        cur.execute(_FN_MITGLIED_VORZEIT_AUDIT_INSERT)
+        cur.execute(_FN_MITGLIED_VORZEIT_AUDIT_UPDATE)
         cur.execute(_FN_TERMINE_AUDIT_INSERT)
         cur.execute(_FN_TERMINE_AUDIT_UPDATE)
         cur.execute(_FN_TERMIN_ZUSAGE_AUDIT_INSERT)
@@ -11632,6 +11719,7 @@ class Database:
             *_CLUBDECKEL_EVENT_TRIGGERS,
             *_PUSH_SUBSCRIPTIONS_TRIGGERS,
             *_WEBAUTHN_TRIGGERS,
+            *_MITGLIED_VORZEIT_TRIGGERS,
             *_TERMINE_TRIGGERS,
             *_TERMIN_ZUSAGE_TRIGGERS,
             *_TERMIN_SERIE_TRIGGERS,
@@ -11770,6 +11858,7 @@ class Database:
             *_PUSH_SUBSCRIPTIONS_INDEXES,
             *_WEBAUTHN_INDEXES,
             *_CLUBDECKEL_MELDUNG_INDEXES,
+            *_MITGLIED_VORZEIT_INDEXES,
             *_TERMINE_INDEXES,
             *_TERMIN_ZUSAGE_INDEXES,
             *_TERMIN_SERIE_INDEXES,

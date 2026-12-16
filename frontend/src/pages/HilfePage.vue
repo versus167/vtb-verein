@@ -156,6 +156,17 @@
         <b>Personen</b> ist die Mitgliederverwaltung: anlegen, suchen, Stammdaten und
         Zuordnungen zu Abteilungen und Mannschaften pflegen.
       </p>
+      <p>
+        Tritt jemand nach einem Austritt wieder ein, nutze in den Stammdaten
+        <b>„Wiedereintritt erfassen“</b>, statt das Austrittsdatum zu leeren: Die
+        bisherige Zeit bleibt als frühere Mitgliedszeit sichtbar, alte Zuordnungen enden
+        zum Austritt, und für die Zeit dazwischen werden keine Beiträge berechnet.
+        Der alte Austritt zählt in der Statistik weiter in seinem Jahr. Liegt bei
+        Lastschrift der letzte Einzug mehr als 36 Monate zurück, ist das alte SEPA-Mandat
+        verfallen: Die App legt dann ein neues an (neue Referenz, Datum = neuer Eintritt),
+        das unterschrieben vorliegen muss. Es geht mit dem nächsten Einzug und
+        Fibu-Export hinaus.
+      </p>
       <p class="text-caption text-grey">
         Gelöscht wird hier nie wirklich — Einträge wandern in den Papierkorb und bleiben
         nachvollziehbar.

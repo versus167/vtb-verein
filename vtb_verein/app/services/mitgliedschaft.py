@@ -78,3 +78,80 @@ def pruefe_wechselstichtag(von: Optional[str], bis: Optional[str],
             f"Stichtag ({stichtag}) liegt nach dem Ende der bisherigen "
             f"Zuordnung ({ende})."
         )
+
+
+def pruefe_wiedereintritt(austrittsdatum: Optional[str],
+                          neues_eintrittsdatum: Optional[str]) -> str:
+    """Prüft einen Wiedereintritt (#221) und gibt das neue Eintrittsdatum (ISO)
+    zurück.
+
+    Ein Wiedereintritt setzt einen Austritt voraus und beginnt **nach** ihm: Am
+    Austrittstag ist man noch Mitglied (Statistik, Beitrag), ein Eintritt am selben
+    Tag ergäbe also zwei Zeiten, die sich überlappen. Wer bloß eine Kündigung
+    zurücknimmt, ist nie weg gewesen – der leert das Austrittsdatum, das ist kein
+    Wiedereintritt.
+
+    Wirft ValueError mit erklärendem Text.
+    """
+    austritt = _iso(austrittsdatum)
+    if not austritt:
+        raise ValueError(
+            "Kein Austrittsdatum – ein Wiedereintritt setzt einen Austritt voraus."
+        )
+    neu = _iso(neues_eintrittsdatum)
+    if not neu:
+        raise ValueError("Neues Eintrittsdatum ist erforderlich.")
+    try:
+        date.fromisoformat(neu)
+    except ValueError:
+        raise ValueError(f"Eintrittsdatum ({neu}) ist kein gültiges Datum.")
+    if neu <= austritt:
+        raise ValueError(
+            f"Der Wiedereintritt ({neu}) muss nach dem Austritt ({austritt}) liegen. "
+            "Wer nur die Kündigung zurücknimmt, leert stattdessen das Austrittsdatum."
+        )
+    return neu
+
+
+# Ein SEPA-Lastschriftmandat verfällt, wenn 36 Monate lang nichts darüber eingezogen
+# wurde (SEPA-Regelwerk). Danach braucht es ein neues, unterschriebenes Mandat.
+MANDAT_VERFALL_MONATE = 36
+
+
+def _plus_monate(iso: str, monate: int) -> date:
+    d = date.fromisoformat(iso[:10])
+    jahr, monat = divmod(d.month - 1 + monate, 12)
+    jahr += d.year
+    monat += 1
+    tag = d.day
+    while True:
+        try:
+            return date(jahr, monat, tag)
+        except ValueError:   # 31. → letzter Tag des Zielmonats (auch 29.02.)
+            tag -= 1
+
+
+def mandat_verfallen(letzter_einzug: Optional[str], stichtag: Optional[str]) -> bool:
+    """Ist ein Mandat zum ``stichtag`` verfallen? Ja, wenn seit dem letzten Einzug
+    **mehr als** 36 Monate liegen. Ohne Datum lässt sich nichts sagen → False."""
+    einzug, tag = _iso(letzter_einzug), _iso(stichtag)
+    if not einzug or not tag:
+        return False
+    try:
+        return date.fromisoformat(tag) > _plus_monate(einzug, MANDAT_VERFALL_MONATE)
+    except ValueError:
+        return False
+
+
+def neue_mandatsreferenz(basis: str, laufende_nr: int, vergeben: set[str]) -> str:
+    """Mandatsreferenz für ein neues Mandat derselben Person: ``<basis>-<nr>``.
+
+    ``laufende_nr`` ist die Nummer der Mitgliedszeit (2 beim ersten Wiedereintritt) –
+    so sieht man der Referenz an, zu welcher Zeit das Mandat gehört. Ist sie schon
+    vergeben (Import, Handpflege), wird weitergezählt: Eine Referenz darf beim
+    Gläubiger nur ein Mandat bezeichnen.
+    """
+    nr = max(laufende_nr, 2)
+    while f"{basis}-{nr}" in vergeben:
+        nr += 1
+    return f"{basis}-{nr}"

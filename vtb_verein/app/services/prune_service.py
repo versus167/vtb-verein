@@ -612,6 +612,8 @@ PRUNE_REGISTRY: tuple[PruneEntity, ...] = (
                 history_table="mitglied_funktion_history"),
     PruneEntity("mitglied_mannschaft", "Mannschafts-Zuordnungen", "mitglied_mannschaft",
                 history_table="mitglied_mannschaft_history"),
+    PruneEntity("mitglied_vorzeit", "Frühere Mitgliedszeiten", "mitglied_vorzeit",
+                history_table="mitglied_vorzeit_history"),
     PruneEntity("mannschaft_dfbnet_alias", "DFBnet-Aliasse", "mannschaft_dfbnet_alias",
                 history_table="mannschaft_dfbnet_alias_history"),
     PruneEntity("mannschaft", "Mannschaften", "mannschaft",
@@ -647,6 +649,7 @@ PRUNE_REGISTRY: tuple[PruneEntity, ...] = (
                     ChildRef("mitglied_funktion", "mitglied_id", nachziehen=True),
                     ChildRef("mitglied_kontakt", "mitglied_id", nachziehen=True),
                     ChildRef("mitglied_mannschaft", "mitglied_id", nachziehen=True),
+                    ChildRef("mitglied_vorzeit", "mitglied_id", nachziehen=True),
                     ChildRef("rechnung", "empfaenger_mitglied_id"),
                     # BEWUSST kein `nachziehen`, und zwar weil es nichts brächte:
                     # `tuer_berechtigung` und `chip_gruppe_zuordnung` haben keinerlei
@@ -914,6 +917,10 @@ ARCHIVE_REGISTRY: tuple[ArchiveRule, ...] = (
             ChildRef("mitglied_abteilung", "mitglied_id"),
             ChildRef("mitglied_funktion", "mitglied_id"),
             ChildRef("mitglied_mannschaft", "mitglied_id"),
+            # Die Vorzeiten (#221) sind Teil der Mitgliedschaft und gehen mit ihr:
+            # Fällig wird erst der LETZTE Austritt, solange jemand wieder dabei ist,
+            # bleibt seine Vorzeit stehen.
+            ChildRef("mitglied_vorzeit", "mitglied_id"),
             ChildRef("termin_zusage", "mitglied_id"),
             # Wirkt real nur bei Chips, die nie an einer Tür angelernt waren: Alle
             # anderen haben eine aktive `tuer_berechtigung`, die auf keinem Weg altert,

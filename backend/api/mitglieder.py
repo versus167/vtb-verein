@@ -186,3 +186,70 @@ def abrechnung_betroffen(mitglied_id: int, ab: str, user: CurrentUser, db: DB):
         raise HTTPException(status_code=422, detail=f"Stichtag ({ab}) ist kein gültiges Datum.")
     labels = {s.zeitraum for s in db.sollstellungen.list_by_mitglied(mitglied_id)}
     return {'zeitraeume': betroffene_zeitraeume(labels, stichtag)}
+
+
+# ---------------------------------------------------------------------------
+# Wiedereintritt / frühere Mitgliedszeiten (#221)
+# ---------------------------------------------------------------------------
+
+class Wiedereintritt(BaseModel):
+    eintrittsdatum: str
+    expected_version: int
+
+
+@router.get("/{mitglied_id}/vorzeiten")
+def list_vorzeiten(mitglied_id: int, user: CurrentUser, db: DB):
+    """Frühere, abgeschlossene Mitgliedszeiten – jüngste zuerst."""
+    _require_read(user)
+    require_mitglied(user, db, mitglied_id)
+    return [asdict(v) for v in db.mitglied_vorzeiten.list_by_mitglied(mitglied_id)]
+
+
+@router.post("/{mitglied_id}/wiedereintritt")
+def wiedereintritt(mitglied_id: int, data: Wiedereintritt, user: CurrentUser, db: DB):
+    """Erneuter Eintritt eines ausgetretenen Mitglieds.
+
+    Nicht einfach das Austrittsdatum leeren: Bliebe das alte Eintrittsdatum stehen,
+    holte der Beitragslauf die Lückenmonate nach, und Zuordnungen ohne eigenes Ende –
+    die bisher nur der Vereinsaustritt gekappt hat – liefen rückwirkend weiter. Die
+    Aktion legt deshalb die alte Zeit als Vorzeit ab, beendet die offenen Zuordnungen
+    zum alten Austritt (auch abteilungsübergreifend: sie waren mit dem Austritt
+    ohnehin vorbei, das wird nur ausdrücklich) und beginnt eine neue Zeit. Bei
+    Lastschrift-Zahlern wird nach mehr als 36 Monaten ohne Einzug ein neues
+    SEPA-Mandat angelegt (s. ``MitgliedVorzeitRepository._mandat``).
+    """
+    _require_write(user)
+    require_mitglied(user, db, mitglied_id, Permission.PERSONEN_WRITE)
+    try:
+        db.get_mitglied(mitglied_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Mitglied nicht gefunden")
+    try:
+        ergebnis = db.mitglied_vorzeiten.wiedereintritt(
+            mitglied_id, data.eintrittsdatum, data.expected_version,
+            updated_by=user.username)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if ergebnis is None:
+        raise HTTPException(status_code=409, detail="Versionskonflikt – bitte Seite neu laden")
+    return {
+        'mitglied': asdict(db.get_mitglied(mitglied_id)),
+        'vorzeit': asdict(ergebnis.vorzeit),
+        'beendet': ergebnis.beendet,
+        # Lastschrift-Zahler: altes Mandat festgeschrieben oder neues angelegt (36 Monate).
+        'mandat': asdict(ergebnis.mandat) if ergebnis.mandat else None,
+    }
+
+
+@router.delete("/{mitglied_id}/vorzeiten/{vorzeit_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_vorzeit(mitglied_id: int, vorzeit_id: int, user: CurrentUser, db: DB):
+    """Eine irrtümlich angelegte Vorzeit entfernen (Soft-Delete).
+
+    Macht den Wiedereintritt selbst NICHT rückgängig – Ein-/Austrittsdatum und die
+    beendeten Zuordnungen korrigiert man bei Bedarf von Hand."""
+    _require_delete(user)
+    require_mitglied(user, db, mitglied_id, Permission.PERSONEN_DELETE)
+    vorzeit = db.mitglied_vorzeiten.get(vorzeit_id)
+    if vorzeit is None or vorzeit.mitglied_id != mitglied_id:
+        raise HTTPException(status_code=404, detail="Vorzeit nicht gefunden")
+    db.mitglied_vorzeiten.mark_deleted(vorzeit_id, deleted_by=user.username)

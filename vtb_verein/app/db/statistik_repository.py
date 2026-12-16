@@ -94,6 +94,14 @@ _BESTAND = _bestand()
 # Gastspieler (art='gastspieler', Schema v72) sind keine Vereinsmitglieder und
 # bleiben aus sämtlichen Mitglieder-Kennzahlen draußen.
 _NUR_MITGLIEDER = "m.art = 'mitglied'"
+# Frühere Mitgliedszeiten (#221): Ein- und Austritt einer Vorzeit sind echte
+# Zu-/Abgänge in ihrem Jahr, auch wenn die Person heute wieder dabei ist. Das Mitglied
+# trägt nur die laufende Zeit, deshalb zählen Zu-/Abgänge (Vereins-Scope) die
+# Vorzeiten zusätzlich. Bestandszahlen lesen sie bewusst nicht.
+_VORZEITEN = (
+    "FROM mitglied_vorzeit v JOIN mitglied m ON m.id = v.mitglied_id "
+    f"WHERE v.deleted_at IS NULL AND m.deleted_at IS NULL AND {_NUR_MITGLIEDER}"
+)
 
 # Meldungen (#155) gruppieren nach Jahrgang × Geschlecht. Was nicht m/w/d ist oder
 # fehlt, landet in „ohne" – die Zeile mit ``jahrgang`` None sammelt fehlende
@@ -157,7 +165,8 @@ class StatistikRepository(BaseRepository):
         """Eckdaten: Mitgliederstand, davon in Abteilungen aktiv, Zu-/Abgänge, Ø-Alter.
 
         ``gesamt`` = aktueller Mitgliederstand heute (weder Zukunfts-Eintritte noch
-        bereits Ausgetretene, s. ``_BESTAND``). ``aktiv_in_abteilung`` = davon jene mit
+        bereits Ausgetretene, s. ``_BESTAND``). Zu-/Abgänge des Vereins enthalten auch
+        die der früheren Mitgliedszeiten (``_VORZEITEN``). ``aktiv_in_abteilung`` = davon jene mit
         mindestens einer heute laufenden, aktiven Abteilungs-Zuordnung – die Differenz
         sind Mitglieder, die dem Verein angehören, aber in keiner Abteilung mitmachen
         (oder dort passiv geführt werden).
@@ -192,11 +201,22 @@ class StatistikRepository(BaseRepository):
                 {**params, "jahr": str(jahr)},
             )
             row = cur.fetchone()
+            vor = {"ein": 0, "aus": 0}
+            if abteilung_id is None:
+                cur.execute(
+                    f"""
+                    SELECT COUNT(*) FILTER (WHERE LEFT(v.eintrittsdatum, 4) = %(jahr)s) AS ein,
+                           COUNT(*) FILTER (WHERE LEFT(v.austrittsdatum, 4) = %(jahr)s) AS aus
+                    {_VORZEITEN}
+                    """,
+                    {"jahr": str(jahr)},
+                )
+                vor = cur.fetchone()
         return {
             "gesamt":             int(row["gesamt"] or 0),
             "aktiv_in_abteilung":  int(row["aktiv_in_abteilung"] or 0),
-            "eintritte_jahr":     int(row["eintritte_jahr"] or 0),
-            "austritte_jahr":     int(row["austritte_jahr"] or 0),
+            "eintritte_jahr":     int(row["eintritte_jahr"] or 0) + int(vor["ein"] or 0),
+            "austritte_jahr":     int(row["austritte_jahr"] or 0) + int(vor["aus"] or 0),
             "durchschnittsalter": int(row["durchschnittsalter"]) if row["durchschnittsalter"] is not None else None,
             "jahr":               jahr,
         }
@@ -210,7 +230,8 @@ class StatistikRepository(BaseRepository):
                                  ``_MONATS_VORLAUF`` Monate in die Zukunft (aktuell -8 … +3).
 
         Mit ``abteilung_id`` zählen Ein-/Austritte über das Abteilungsdatum
-        (``von``/``bis``) mit Fallback auf das Vereinsdatum (s. ``_scope``).
+        (``von``/``bis``) mit Fallback auf das Vereinsdatum (s. ``_scope``); für den
+        Verein kommen die Ein-/Austritte früherer Mitgliedszeiten dazu (``_VORZEITEN``).
         Leere/ungültige Datumsfelder werden per Regex-Guard ausgeklammert; die
         Periodenliste begrenzt das Fenster (Daten außerhalb fallen raus).
         """
@@ -223,24 +244,30 @@ class StatistikRepository(BaseRepository):
         von = perioden[0]
         join, ein, aus, scope_params = self._scope(abteilung_id)
 
-        def _zaehle(datum_expr: str) -> dict[str, int]:
+        def _zaehle(datum_expr: str, vorzeit_expr: str) -> dict[str, int]:
+            quellen = [f"""
+                SELECT LEFT(({datum_expr}), %(laenge)s) AS periode
+                FROM mitglied m
+                {join}
+                WHERE m.deleted_at IS NULL AND {_NUR_MITGLIEDER}"""]
+            if abteilung_id is None:
+                quellen.append(f"""
+                SELECT LEFT({vorzeit_expr}, %(laenge)s) AS periode
+                {_VORZEITEN}""")
             with self.cursor() as cur:
                 cur.execute(
                     f"""
-                    SELECT LEFT(({datum_expr}), %(laenge)s) AS periode, COUNT(*) AS anzahl
-                    FROM mitglied m
-                    {join}
-                    WHERE m.deleted_at IS NULL AND {_NUR_MITGLIEDER}
-                      AND LEFT(({datum_expr}), %(laenge)s) ~ %(guard)s
-                      AND LEFT(({datum_expr}), %(laenge)s) >= %(von)s
-                    GROUP BY LEFT(({datum_expr}), %(laenge)s)
+                    SELECT periode, COUNT(*) AS anzahl
+                    FROM ({" UNION ALL ".join(quellen)}) q
+                    WHERE periode ~ %(guard)s AND periode >= %(von)s
+                    GROUP BY periode
                     """,
                     {**scope_params, "laenge": laenge, "guard": guard, "von": von},
                 )
                 return {r["periode"]: int(r["anzahl"]) for r in cur.fetchall()}
 
-        eintritte = _zaehle(ein)
-        austritte = _zaehle(aus)
+        eintritte = _zaehle(ein, "v.eintrittsdatum")
+        austritte = _zaehle(aus, "v.austrittsdatum")
         return [
             {
                 "periode":   p,
