@@ -78,3 +78,36 @@ def pruefe_wechselstichtag(von: Optional[str], bis: Optional[str],
             f"Stichtag ({stichtag}) liegt nach dem Ende der bisherigen "
             f"Zuordnung ({ende})."
         )
+
+
+def pruefe_wiedereintritt(austrittsdatum: Optional[str],
+                          neues_eintrittsdatum: Optional[str]) -> str:
+    """Prüft einen Wiedereintritt (#221) und gibt das neue Eintrittsdatum (ISO)
+    zurück.
+
+    Ein Wiedereintritt setzt einen Austritt voraus und beginnt **nach** ihm: Am
+    Austrittstag ist man noch Mitglied (Statistik, Beitrag), ein Eintritt am selben
+    Tag ergäbe also zwei Zeiten, die sich überlappen. Wer bloß eine Kündigung
+    zurücknimmt, ist nie weg gewesen – der leert das Austrittsdatum, das ist kein
+    Wiedereintritt.
+
+    Wirft ValueError mit erklärendem Text.
+    """
+    austritt = _iso(austrittsdatum)
+    if not austritt:
+        raise ValueError(
+            "Kein Austrittsdatum – ein Wiedereintritt setzt einen Austritt voraus."
+        )
+    neu = _iso(neues_eintrittsdatum)
+    if not neu:
+        raise ValueError("Neues Eintrittsdatum ist erforderlich.")
+    try:
+        date.fromisoformat(neu)
+    except ValueError:
+        raise ValueError(f"Eintrittsdatum ({neu}) ist kein gültiges Datum.")
+    if neu <= austritt:
+        raise ValueError(
+            f"Der Wiedereintritt ({neu}) muss nach dem Austritt ({austritt}) liegen. "
+            "Wer nur die Kündigung zurücknimmt, leert stattdessen das Austrittsdatum."
+        )
+    return neu
