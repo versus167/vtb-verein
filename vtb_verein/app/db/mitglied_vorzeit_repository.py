@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from app.db.base_repository import BaseRepository
+from app.db.funktion_repository import FUNKTION_PASSIV
 from app.services.mitgliedschaft import (
     mandat_verfallen, neue_mandatsreferenz, pruefe_wiedereintritt,
 )
@@ -45,6 +46,19 @@ class WiedereintrittErgebnis:
     beendet: dict[str, int] = field(default_factory=dict)
     # Nur bei zahlungsart='lastschrift', sonst None.
     mandat: Optional[MandatBeimWiedereintritt] = None
+    # Abteilungen, die ab dem neuen Eintritt wieder zugeordnet wurden (IDs).
+    zugeordnet: list[int] = field(default_factory=list)
+
+
+@dataclass
+class AbteilungsVorschlag:
+    """Eine Abteilung, der jemand am Austrittstag angehörte – Vorschlag fürs
+    Wiederaufleben beim Wiedereintritt."""
+    abteilung_id: int
+    name: str
+    # Am Austrittstag passiv geführt. Wird NICHT mit übernommen (wirkt auf den
+    # Beitrag) – nur angezeigt, damit man es bewusst neu entscheidet.
+    passiv: bool = False
 
 
 # Zuordnungen, die heute nur IMPLIZIT über das Vereins-Austrittsdatum enden: Beitrag
@@ -93,19 +107,56 @@ class MitgliedVorzeitRepository(BaseRepository):
             )
             return cur.rowcount == 1
 
+    def abteilungen_beim_austritt(self, mitglied_id: int) -> list[AbteilungsVorschlag]:
+        """Abteilungen, denen das Mitglied am (gespeicherten) Austrittstag angehörte.
+
+        Am Austrittstag selbst zählt eine Zuordnung noch (wie überall: von/bis
+        einschließlich). Gelöschte Abteilungen fallen heraus – dorthin kann niemand
+        zurück. Ohne Austrittsdatum gibt es nichts vorzuschlagen.
+        """
+        with self.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT DISTINCT a.id AS abteilung_id, a.name,
+                       EXISTS (
+                           SELECT 1 FROM mitglied_funktion mf
+                           WHERE mf.mitglied_id = m.id AND mf.deleted_at IS NULL
+                             AND mf.funktion = '{FUNKTION_PASSIV}'
+                             AND (mf.abteilung_id IS NULL OR mf.abteilung_id = a.id)
+                             AND (NULLIF(mf.von, '') IS NULL OR LEFT(mf.von, 10) <= aus.tag)
+                             AND (NULLIF(mf.bis, '') IS NULL OR LEFT(mf.bis, 10) >= aus.tag)
+                       ) AS passiv
+                FROM mitglied m
+                CROSS JOIN LATERAL (SELECT LEFT(m.austrittsdatum, 10) AS tag) aus
+                JOIN mitglied_abteilung ma
+                  ON ma.mitglied_id = m.id AND ma.deleted_at IS NULL
+                JOIN abteilung a ON a.id = ma.abteilung_id AND a.deleted_at IS NULL
+                WHERE m.id = %s AND m.deleted_at IS NULL
+                  AND NULLIF(m.austrittsdatum, '') IS NOT NULL
+                  AND (NULLIF(ma.von, '') IS NULL OR LEFT(ma.von, 10) <= aus.tag)
+                  AND (NULLIF(ma.bis, '') IS NULL OR LEFT(ma.bis, 10) >= aus.tag)
+                ORDER BY a.name
+                """,
+                (mitglied_id,),
+            )
+            return [AbteilungsVorschlag(**dict(r)) for r in cur.fetchall()]
+
     def wiedereintritt(self, mitglied_id: int, eintrittsdatum: str,
-                       expected_version: int,
-                       updated_by: str) -> Optional[WiedereintrittErgebnis]:
+                       expected_version: int, updated_by: str,
+                       abteilung_ids: tuple[int, ...] = ()) -> Optional[WiedereintrittErgebnis]:
         """Erneuter Eintritt nach einem Austritt – alles oder nichts:
 
         1. die bisherige Zeit (Eintritt–Austritt) als Vorzeit ablegen,
         2. offene Abteilungs-/Funktions-/Mannschafts-Zuordnungen zum alten Austritt
            beenden (s. ``_ZUORDNUNGS_TABELLEN``),
         3. am Mitglied das neue Eintrittsdatum setzen und den Austritt leeren,
-        4. bei Lastschrift-Zahlern das SEPA-Mandat klären (s. ``_mandat``).
+        4. bei Lastschrift-Zahlern das SEPA-Mandat klären (s. ``_mandat``),
+        5. die gewählten ``abteilung_ids`` ab dem neuen Eintritt unbefristet zuordnen
+           (s. ``_abteilungen_zuordnen``). Die Berechtigung je Abteilung prüft der
+           Aufrufer.
 
-        Die Mitgliedsnummer bleibt – es ist dieselbe Person. Neue Zuordnungen legt man
-        danach wie bei einem Neueintritt an.
+        Die Mitgliedsnummer bleibt – es ist dieselbe Person. Funktionen und
+        Mannschaften legt man danach wie bei einem Neueintritt an.
 
         None bei Versionskonflikt oder unbekanntem/gelöschtem Mitglied; ValueError,
         wenn die Fachregel (``pruefe_wiedereintritt``) verletzt ist.
@@ -154,6 +205,8 @@ class MitgliedVorzeitRepository(BaseRepository):
                 beendet[tabelle] = cur.rowcount
 
             mandat = self._mandat(cur, mitglied_id, m, austritt, neu)
+            zugeordnet = self._abteilungen_zuordnen(
+                cur, mitglied_id, abteilung_ids, neu, updated_by)
 
             cur.execute(
                 """
@@ -176,7 +229,45 @@ class MitgliedVorzeitRepository(BaseRepository):
             cur.execute(self._SELECT + " WHERE id = %s", (vorzeit_id,))
             return WiedereintrittErgebnis(
                 vorzeit=MitgliedVorzeit(**dict(cur.fetchone())), beendet=beendet,
-                mandat=mandat)
+                mandat=mandat, zugeordnet=zugeordnet)
+
+    @staticmethod
+    def _abteilungen_zuordnen(cur, mitglied_id: int, abteilung_ids, neu: str,
+                              updated_by: str) -> list[int]:
+        """Neue Zuordnung je Abteilung ab ``neu``, unbefristet.
+
+        Bewusst eine NEUE Zeile statt die alte zu verlängern: Die alte endet am
+        Austritt, die Lücke bleibt sichtbar und der Abteilungsbeitrag beginnt erst
+        mit dem neuen Eintritt. Eine Abteilung, der jemand ab ``neu`` ohnehin
+        angehört (vorab angelegt), wird übersprungen; eine unbekannte oder gelöschte
+        bricht alles ab (ValueError → Rollback).
+        """
+        zugeordnet: list[int] = []
+        for aid in dict.fromkeys(abteilung_ids):      # Reihenfolge behalten, doppelt raus
+            cur.execute("SELECT name FROM abteilung WHERE id = %s AND deleted_at IS NULL",
+                        (aid,))
+            if cur.fetchone() is None:
+                raise ValueError(f"Abteilung {aid} gibt es nicht (mehr).")
+            cur.execute(
+                """
+                SELECT 1 FROM mitglied_abteilung
+                WHERE mitglied_id = %s AND abteilung_id = %s AND deleted_at IS NULL
+                  AND (NULLIF(bis, '') IS NULL OR LEFT(bis, 10) >= %s)
+                """,
+                (mitglied_id, aid, neu),
+            )
+            if cur.fetchone():
+                continue
+            cur.execute(
+                """
+                INSERT INTO mitglied_abteilung
+                    (mitglied_id, abteilung_id, von, bis, created_by, updated_at, updated_by)
+                VALUES (%s, %s, %s, NULL, %s, CURRENT_TIMESTAMP, %s)
+                """,
+                (mitglied_id, aid, neu, updated_by, updated_by),
+            )
+            zugeordnet.append(aid)
+        return zugeordnet
 
     @staticmethod
     def _mandat(cur, mitglied_id: int, m: dict, austritt: str,

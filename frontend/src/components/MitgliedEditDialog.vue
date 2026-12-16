@@ -641,10 +641,26 @@
           </div>
           <q-input v-model="wiedereintrittDatum" type="date" label="Neues Eintrittsdatum *"
             outlined dense :min="tagNach(pristineForm.austrittsdatum)" />
+          <div v-if="wiedereintrittAbteilungen.length">
+            <div class="text-body2">Wieder in diese Abteilungen (ab dem neuen Eintritt):</div>
+            <q-checkbox v-for="a in wiedereintrittAbteilungen" :key="a.abteilung_id"
+              v-model="wiedereintrittAuswahl" :val="a.abteilung_id" :disable="!a.darf"
+              dense class="q-mr-md q-mt-xs">
+              {{ a.name }}
+              <span v-if="a.passiv" class="text-grey-7">(zuletzt passiv)</span>
+              <span v-if="!a.darf" class="text-grey-7">(nicht dein Bereich)</span>
+            </q-checkbox>
+          </div>
           <ul class="text-caption q-pl-md q-my-none">
             <li>Die bisherige Zeit wird als frühere Mitgliedszeit abgelegt.</li>
             <li>Noch offene Abteilungen, Funktionen und Mannschaften enden zum alten Austritt.</li>
-            <li>Die Mitgliedsnummer bleibt. Abteilungen usw. danach neu zuordnen.</li>
+            <li>
+              Die Mitgliedsnummer bleibt. Angehakte Abteilungen bekommen eine neue Zuordnung,
+              Funktionen und Mannschaften danach bei Bedarf neu zuordnen.
+            </li>
+            <li v-if="wiedereintrittAbteilungen.some(a => a.passiv)">
+              „Passiv“ wird nicht übernommen – danach bei Bedarf wieder eintragen.
+            </li>
             <li>Ehrungen zählen ab dem neuen Eintritt.</li>
             <li v-if="pristineForm.zahlungsart === 'lastschrift'">
               SEPA: Liegt der letzte Einzug mehr als 36 Monate zurück, ist das alte Mandat
@@ -835,6 +851,9 @@ const wiedereintrittOpen = ref(false)
 const wiedereintrittDatum = ref(null)
 const wiedereintrittSaving = ref(false)
 const wiedereintrittError = ref('')
+// Vorschlag: Abteilungen am Austrittstag – angehakt, soweit man dort zuordnen darf.
+const wiedereintrittAbteilungen = ref([])
+const wiedereintrittAuswahl = ref([])
 
 // Angeboten wird er nur auf dem gespeicherten Stand: Erst ein gesichertes
 // Austrittsdatum macht aus jemandem einen Ausgetretenen.
@@ -870,12 +889,21 @@ async function loadVorzeiten() {
   }
 }
 
-function openWiedereintritt() {
+async function openWiedereintritt() {
   const fruehester = tagNach(pristineForm.value.austrittsdatum)
   const vorschlag = monatsErster()
   wiedereintrittDatum.value = vorschlag >= fruehester ? vorschlag : fruehester
   wiedereintrittError.value = ''
+  wiedereintrittAbteilungen.value = []
+  wiedereintrittAuswahl.value = []
   wiedereintrittOpen.value = true
+  try {
+    const { data } = await api.get(`/api/mitglieder/${getMitgliedId()}/wiedereintritt/abteilungen`)
+    wiedereintrittAbteilungen.value = data
+    wiedereintrittAuswahl.value = data.filter(a => a.darf).map(a => a.abteilung_id)
+  } catch {
+    // Nur ein Vorschlag – ohne ihn geht der Wiedereintritt trotzdem.
+  }
 }
 
 async function saveWiedereintritt() {
@@ -889,16 +917,20 @@ async function saveWiedereintritt() {
     const { data } = await api.post(`/api/mitglieder/${getMitgliedId()}/wiedereintritt`, {
       eintrittsdatum: wiedereintrittDatum.value,
       expected_version: pristineForm.value.version,
+      abteilung_ids: wiedereintrittAuswahl.value,
     })
     wiedereintrittOpen.value = false
     dirty.value = true
     const anzahl = Object.values(data.beendet ?? {}).reduce((a, b) => a + b, 0)
+    const wieder = data.zugeordnet?.length ?? 0
+    const teile = []
+    if (anzahl) teile.push(`${anzahl} offene Zuordnung${anzahl > 1 ? 'en' : ''} zum alten Austritt beendet`)
+    if (wieder) teile.push(`${wieder} Abteilung${wieder > 1 ? 'en' : ''} ab dem neuen Eintritt wieder zugeordnet`)
     $q.notify({
       type: 'positive',
       message: 'Wiedereintritt erfasst',
-      caption: anzahl
-        ? `${anzahl} offene Zuordnung${anzahl > 1 ? 'en' : ''} zum alten Austritt beendet – bitte neu zuordnen.`
-        : 'Abteilungen usw. bitte neu zuordnen.',
+      caption: (teile.length ? teile.join(', ') + '. ' : '')
+        + 'Funktionen und Mannschaften bei Bedarf neu zuordnen.',
     })
     if (data.mandat?.neu) {
       // Bleibt stehen, bis man es wegklickt: ohne unterschriebenes Mandat kein Einzug.

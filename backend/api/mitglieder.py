@@ -8,7 +8,7 @@ from app.models.mitglied import validate_status
 from app.services.beitrags_service import betroffene_zeitraeume
 from app.models.permission import Permission
 from ..core.deps import CurrentUser, DB
-from ..core.scope import require_mitglied, visible_mitglied_ids
+from ..core.scope import require_abteilung, require_mitglied, visible_mitglied_ids
 from ..core.validation import iban_or_422
 
 router = APIRouter(prefix="/mitglieder", tags=["mitglieder"])
@@ -195,6 +195,9 @@ def abrechnung_betroffen(mitglied_id: int, ab: str, user: CurrentUser, db: DB):
 class Wiedereintritt(BaseModel):
     eintrittsdatum: str
     expected_version: int
+    # Abteilungen, die ab dem neuen Eintritt wieder zugeordnet werden (Vorschlag aus
+    # GET …/wiedereintritt/abteilungen, im Dialog abwählbar).
+    abteilung_ids: list[int] = []
 
 
 @router.get("/{mitglied_id}/vorzeiten")
@@ -203,6 +206,23 @@ def list_vorzeiten(mitglied_id: int, user: CurrentUser, db: DB):
     _require_read(user)
     require_mitglied(user, db, mitglied_id)
     return [asdict(v) for v in db.mitglied_vorzeiten.list_by_mitglied(mitglied_id)]
+
+
+@router.get("/{mitglied_id}/wiedereintritt/abteilungen")
+def wiedereintritt_abteilungen(mitglied_id: int, user: CurrentUser, db: DB):
+    """Vorschlag fürs Wiederaufleben: die Abteilungen am Austrittstag.
+
+    ``darf`` sagt, ob der Bearbeiter dort zuordnen darf – dieselbe Prüfung wie beim
+    normalen Zuordnen (``require_abteilung``). Was er nicht darf, zeigt der Dialog
+    abgewählt und gesperrt, statt es still wegzulassen.
+    """
+    _require_read(user)
+    require_mitglied(user, db, mitglied_id)
+    return [
+        {**asdict(v),
+         'darf': user.has_permission_for_abteilung(Permission.PERSONEN_WRITE, v.abteilung_id)}
+        for v in db.mitglied_vorzeiten.abteilungen_beim_austritt(mitglied_id)
+    ]
 
 
 @router.post("/{mitglied_id}/wiedereintritt")
@@ -220,6 +240,8 @@ def wiedereintritt(mitglied_id: int, data: Wiedereintritt, user: CurrentUser, db
     """
     _require_write(user)
     require_mitglied(user, db, mitglied_id, Permission.PERSONEN_WRITE)
+    for abteilung_id in data.abteilung_ids:
+        require_abteilung(user, abteilung_id, Permission.PERSONEN_WRITE)
     try:
         db.get_mitglied(mitglied_id)
     except KeyError:
@@ -227,7 +249,7 @@ def wiedereintritt(mitglied_id: int, data: Wiedereintritt, user: CurrentUser, db
     try:
         ergebnis = db.mitglied_vorzeiten.wiedereintritt(
             mitglied_id, data.eintrittsdatum, data.expected_version,
-            updated_by=user.username)
+            updated_by=user.username, abteilung_ids=tuple(data.abteilung_ids))
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     if ergebnis is None:
@@ -238,6 +260,7 @@ def wiedereintritt(mitglied_id: int, data: Wiedereintritt, user: CurrentUser, db
         'beendet': ergebnis.beendet,
         # Lastschrift-Zahler: altes Mandat festgeschrieben oder neues angelegt (36 Monate).
         'mandat': asdict(ergebnis.mandat) if ergebnis.mandat else None,
+        'zugeordnet': ergebnis.zugeordnet,
     }
 
 

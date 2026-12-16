@@ -81,7 +81,18 @@ def test_neue_mandatsreferenz_zaehlt_die_mitgliedszeit_und_weicht_aus():
 _ADMIN = SimpleNamespace(role='admin', username='chef', id=1,
                          has_permission=lambda p: True,
                          has_permission_global=lambda p: True,
+                         has_permission_for_abteilung=lambda p, a: True,
                          allowed_abteilungen=lambda p: None)
+
+
+def _abteilungsleiter(abteilung_id):
+    """Personen-Schreibrecht nur für eine Abteilung."""
+    return SimpleNamespace(
+        role='mitglied', username='al', id=3,
+        has_permission=lambda p: p in ('personen.read', 'personen.write'),
+        has_permission_global=lambda p: False,
+        has_permission_for_abteilung=lambda p, a: a == abteilung_id,
+        allowed_abteilungen=lambda p: {abteilung_id})
 
 
 def _db(ergebnis=None, fehler=None, vorhanden=True):
@@ -96,8 +107,8 @@ def _db(ergebnis=None, fehler=None, vorhanden=True):
             raise KeyError(mid)
         return Mitglied(id=mid, vorname='W', nachname='E', eintrittsdatum='2026-03-01')
 
-    def wiedereintritt(mid, datum, version, updated_by):
-        aufrufe.append((mid, datum, version, updated_by))
+    def wiedereintritt(mid, datum, version, updated_by, abteilung_ids=()):
+        aufrufe.append((mid, datum, version, updated_by, abteilung_ids))
         if fehler:
             raise fehler
         if ergebnis == 'ok':
@@ -107,12 +118,20 @@ def _db(ergebnis=None, fehler=None, vorhanden=True):
                 beendet={'mitglied_abteilung': 2},
                 mandat=MandatBeimWiedereintritt(
                     neu=True, mandatsref='4711-2', mandatsdatum='2028-01-01',
-                    letzter_einzug='2024-12-31', alte_mandatsref='4711'))
+                    letzter_einzug='2024-12-31', alte_mandatsref='4711'),
+                zugeordnet=list(abteilung_ids))
         return None
+
+    def abteilungen_beim_austritt(mid):
+        from app.db.mitglied_vorzeit_repository import AbteilungsVorschlag
+        return [AbteilungsVorschlag(1, 'Volleyball', passiv=True),
+                AbteilungsVorschlag(2, 'Tennis')]
 
     return SimpleNamespace(
         get_mitglied=get_mitglied,
-        mitglied_vorzeiten=SimpleNamespace(wiedereintritt=wiedereintritt),
+        mitglied_vorzeiten=SimpleNamespace(
+            wiedereintritt=wiedereintritt,
+            abteilungen_beim_austritt=abteilungen_beim_austritt),
         aufrufe=aufrufe,
     )
 
@@ -126,7 +145,7 @@ def test_endpunkt_liefert_mitglied_vorzeit_und_beendete_zuordnungen():
     from backend.api import mitglieder as api
     db = _db(ergebnis='ok')
     antwort = api.wiedereintritt(5, _daten(), _ADMIN, db)
-    assert db.aufrufe == [(5, '2026-03-01', 4, 'chef')]
+    assert db.aufrufe == [(5, '2026-03-01', 4, 'chef', ())]
     assert antwort['mitglied']['eintrittsdatum'] == '2026-03-01'
     assert antwort['vorzeit']['austrittsdatum'] == '2024-12-31'
     assert antwort['beendet'] == {'mitglied_abteilung': 2}
@@ -157,6 +176,32 @@ def test_ohne_schreibrecht_kein_wiedereintritt():
         api.wiedereintritt(5, _daten(), leser, db)
     assert e.value.status_code == 403
     assert db.aufrufe == []
+
+
+def test_endpunkt_reicht_die_abteilungen_durch():
+    from backend.api import mitglieder as api
+    db = _db(ergebnis='ok')
+    antwort = api.wiedereintritt(5, _daten(abteilung_ids=[1, 2]), _ADMIN, db)
+    assert db.aufrufe[0][4] == (1, 2)
+    assert antwort['zugeordnet'] == [1, 2]
+
+
+def test_fremde_abteilung_wird_abgelehnt_bevor_etwas_passiert(monkeypatch):
+    from backend.api import mitglieder as api
+    monkeypatch.setattr(api, 'require_mitglied', lambda *a, **k: None)
+    db = _db(ergebnis='ok')
+    with pytest.raises(HTTPException) as e:
+        api.wiedereintritt(5, _daten(abteilung_ids=[1, 2]), _abteilungsleiter(1), db)
+    assert e.value.status_code == 403
+    assert db.aufrufe == []
+
+
+def test_vorschlag_sagt_wo_man_zuordnen_darf(monkeypatch):
+    from backend.api import mitglieder as api
+    monkeypatch.setattr(api, 'require_mitglied', lambda *a, **k: None)
+    vorschlag = api.wiedereintritt_abteilungen(5, _abteilungsleiter(1), _db())
+    assert [(v['name'], v['passiv'], v['darf']) for v in vorschlag] == [
+        ('Volleyball', True, True), ('Tennis', False, False)]
 
 
 # ---------------------------------------------------------------------- Prune

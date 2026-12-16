@@ -45,7 +45,7 @@ def clean(db):
                 "sepa_lauf, sepa_lauf_history RESTART IDENTITY CASCADE")
             cur.execute("DELETE FROM mitglied_history WHERE nachname='Wiedertest'")
             cur.execute("DELETE FROM mitglied WHERE nachname='Wiedertest'")
-            cur.execute("DELETE FROM abteilung WHERE name='Wieder-Abt'")
+            cur.execute("DELETE FROM abteilung WHERE name LIKE 'Wieder-Abt%%'")
     _wipe()
     yield
     _wipe()
@@ -199,6 +199,87 @@ def _struktur(db):
                     "AND NOT tgisinternal ORDER BY tgname")
         ergebnis.append([r['tgname'] for r in cur.fetchall()])
     return ergebnis
+
+
+# ------------------------------------------------- Abteilungen wiederaufleben
+def _abteilung(db, name, geloescht=False):
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO abteilung (name,deleted_at,created_by,updated_by) "
+                    "VALUES (%s,%s,'t','t') RETURNING id",
+                    (name, '2025-01-01' if geloescht else None))
+        return cur.fetchone()['id']
+
+
+def _zuordnen(db, mitglied_id, abteilung_id, von, bis):
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO mitglied_abteilung (mitglied_id,abteilung_id,von,bis,"
+                    "created_by,updated_by) VALUES (%s,%s,%s,%s,'t','t')",
+                    (mitglied_id, abteilung_id, von, bis))
+
+
+def test_vorschlag_sind_die_abteilungen_am_austrittstag(db, mitglied):
+    frueher = _abteilung(db, 'Wieder-Abt Früher')
+    weg = _abteilung(db, 'Wieder-Abt Gelöscht', geloescht=True)
+    passiv = _abteilung(db, 'Wieder-Abt Passiv')
+    _zuordnen(db, mitglied['id'], frueher, '2010-04-01', '2018-12-31')   # vorher zu
+    _zuordnen(db, mitglied['id'], weg, '2010-04-01', None)              # Abteilung weg
+    _zuordnen(db, mitglied['id'], passiv, '2016-01-01', AUSTRITT)       # am Austritt zu
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO mitglied_funktion (mitglied_id,abteilung_id,funktion,von,"
+                    "created_by,updated_by) VALUES (%s,%s,'passiv','2020-01-01','t','t')",
+                    (mitglied['id'], passiv))
+
+    vorschlag = db.mitglied_vorzeiten.abteilungen_beim_austritt(mitglied['id'])
+    # Wieder-Abt hat mehrere Zeilen am Austrittstag – erscheint trotzdem nur einmal.
+    assert [(v.abteilung_id, v.passiv) for v in vorschlag] == [
+        (mitglied['abteilung_id'], False), (passiv, True)]
+
+
+def test_ohne_austritt_kein_vorschlag(db, mitglied):
+    with db.cursor() as cur:
+        cur.execute("UPDATE mitglied SET austrittsdatum=NULL WHERE id=%s", (mitglied['id'],))
+    assert db.mitglied_vorzeiten.abteilungen_beim_austritt(mitglied['id']) == []
+
+
+def test_gewaehlte_abteilungen_beginnen_am_neuen_eintritt(db, mitglied):
+    zweite = _abteilung(db, 'Wieder-Abt Zwei')
+    erg = db.mitglied_vorzeiten.wiedereintritt(
+        mitglied['id'], '2026-03-01', mitglied['version'], updated_by='pfleger',
+        abteilung_ids=(mitglied['abteilung_id'], zweite, mitglied['abteilung_id']))
+    assert erg.zugeordnet == [mitglied['abteilung_id'], zweite]   # doppelt nur einmal
+    with db.cursor() as cur:
+        cur.execute("SELECT abteilung_id, von, bis, created_by FROM mitglied_abteilung "
+                    "WHERE mitglied_id=%s AND von='2026-03-01' ORDER BY id", (mitglied['id'],))
+        assert [tuple(r.values()) for r in cur.fetchall()] == [
+            (mitglied['abteilung_id'], '2026-03-01', None, 'pfleger'),
+            (zweite, '2026-03-01', None, 'pfleger')]
+    # die alte Zeile ist trotzdem zum Austritt beendet – die Lücke bleibt sichtbar
+    assert _bis(db, 'mitglied_abteilung', mitglied['offen'])['bis'] == AUSTRITT
+
+
+def test_schon_vorab_zugeordnete_abteilung_wird_uebersprungen(db, mitglied):
+    zweite = _abteilung(db, 'Wieder-Abt Zwei')
+    _zuordnen(db, mitglied['id'], zweite, '2026-02-01', None)   # nach dem Austritt vorerfasst
+    erg = db.mitglied_vorzeiten.wiedereintritt(
+        mitglied['id'], '2026-03-01', mitglied['version'], updated_by='pfleger',
+        abteilung_ids=(zweite,))
+    assert erg.zugeordnet == []
+    with db.cursor() as cur:
+        cur.execute("SELECT COUNT(*) AS n FROM mitglied_abteilung "
+                    "WHERE mitglied_id=%s AND abteilung_id=%s", (mitglied['id'], zweite))
+        assert cur.fetchone()['n'] == 1
+
+
+def test_geloeschte_abteilung_bricht_alles_ab(db, mitglied):
+    weg = _abteilung(db, 'Wieder-Abt Gelöscht', geloescht=True)
+    with pytest.raises(ValueError, match='gibt es nicht'):
+        db.mitglied_vorzeiten.wiedereintritt(
+            mitglied['id'], '2026-03-01', mitglied['version'], updated_by='pfleger',
+            abteilung_ids=(mitglied['abteilung_id'], weg))
+    m = db.get_mitglied(mitglied['id'])
+    assert (m.austrittsdatum, m.version) == (AUSTRITT, mitglied['version'])
+    assert db.mitglied_vorzeiten.list_by_mitglied(mitglied['id']) == []
+    assert _bis(db, 'mitglied_abteilung', mitglied['offen'])['bis'] is None
 
 
 # ---------------------------------------------------------------- SEPA-Mandat
