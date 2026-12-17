@@ -3,12 +3,12 @@
     <!-- Kopfzeile -->
     <div class="row items-center q-mb-md q-gutter-sm">
       <div class="text-h5 col">Personen</div>
-      <q-btn v-if="auth.hasPermission('personen.delete')" icon="delete_sweep"
+      <q-btn v-if="canDelete" icon="delete_sweep"
         :label="$q.screen.gt.xs ? 'Papierkorb' : undefined" :round="$q.screen.lt.sm"
         flat color="secondary" @click="trashOpen = true">
         <q-tooltip>Gelöschte Personen</q-tooltip>
       </q-btn>
-      <q-btn icon="add" :label="$q.screen.gt.xs ? 'Neue Person' : undefined"
+      <q-btn v-if="canWrite || canManageUsers" icon="add" :label="$q.screen.gt.xs ? 'Neue Person' : undefined"
         :round="$q.screen.lt.sm" color="primary" unelevated @click="openCreateDialog" />
     </div>
 
@@ -131,7 +131,7 @@
             @click="openEditMitgliedDialog(p)">
             <q-tooltip>Vereinsdaten bearbeiten</q-tooltip>
           </q-btn>
-          <q-btn v-else-if="p.user_id" flat round icon="person_add" color="teal"
+          <q-btn v-else-if="canWrite && p.user_id" flat round icon="person_add" color="teal"
             @click="openAddMitgliedDialog(p)">
             <q-tooltip>Als Vereinsmitglied erfassen</q-tooltip>
           </q-btn>
@@ -160,7 +160,7 @@
             <q-tooltip>Änderungshistorie</q-tooltip>
           </q-btn>
           <q-space />
-          <q-btn flat round icon="delete" color="negative"
+          <q-btn v-if="canDelete" flat round icon="delete" color="negative"
             :disable="p.user_id === auth.user?.id"
             @click="confirmDelete(p)">
             <q-tooltip>Löschen</q-tooltip>
@@ -331,7 +331,7 @@
             @click="openEditMitgliedDialog(props.row)">
             <q-tooltip>Vereinsdaten bearbeiten</q-tooltip>
           </q-btn>
-          <q-btn v-else-if="props.row.user_id" flat dense round icon="person_add" color="teal" size="sm"
+          <q-btn v-else-if="canWrite && props.row.user_id" flat dense round icon="person_add" color="teal" size="sm"
             @click="openAddMitgliedDialog(props.row)">
             <q-tooltip>Als Vereinsmitglied erfassen</q-tooltip>
           </q-btn>
@@ -359,7 +359,7 @@
             @click="openHistoryDialog(props.row)">
             <q-tooltip>Änderungshistorie</q-tooltip>
           </q-btn>
-          <q-btn flat dense round icon="delete" color="negative" size="sm"
+          <q-btn v-if="canDelete" flat dense round icon="delete" color="negative" size="sm"
             :disable="props.row.user_id === auth.user?.id"
             @click="confirmDelete(props.row)">
             <q-tooltip>Löschen</q-tooltip>
@@ -376,7 +376,7 @@
         <q-card-section class="text-h6">Neue Person</q-card-section>
         <q-separator />
         <q-tabs v-model="createTab" dense align="left" class="q-px-md">
-          <q-tab name="mitglied" label="Vereinsmitglied" icon="person" />
+          <q-tab v-if="canWrite" name="mitglied" label="Vereinsmitglied" icon="person" />
           <q-tab v-if="canManageUsers" name="user" label="Benutzer/Admin" icon="manage_accounts" />
         </q-tabs>
         <q-separator />
@@ -1065,6 +1065,8 @@ function istZukuenftig(von) {
 // Seit Stufe D (siehe BERECHTIGUNGEN.md) gibt es nur noch 'admin'/'mitglied'.
 // Statt einer Rollen-Auswahl ein Administrator-Schalter (nur für Admins sichtbar).
 const canAssignAdmin = computed(() => auth.user?.role === 'admin')
+const canWrite = computed(() => auth.hasPermission('personen.write'))
+const canDelete = computed(() => auth.hasPermission('personen.delete'))
 // Login-Accounts darf nur anlegen, wer Berechtigungen vergeben darf.
 const canManageUsers = computed(() => auth.hasPermission('personen.permissions'))
 // Personenart bei der Neuanlage: Gastspieler (Gastspielgenehmigung) sind keine
@@ -1197,7 +1199,8 @@ const createOhneZugang = computed(() =>
   && !(createForm.value.password || ''))
 
 function openCreateDialog() {
-  createTab.value = 'mitglied'
+  // Wer nur Login-Accounts anlegen darf, sieht den Mitglied-Tab nicht.
+  createTab.value = canWrite.value ? 'mitglied' : 'user'
   createError.value = ''
   showCreatePw.value = false
   createForm.value = {
