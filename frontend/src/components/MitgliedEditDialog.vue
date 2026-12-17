@@ -119,7 +119,7 @@
                 <q-input v-model="form.land" label="Land" outlined dense :readonly="!canWrite" />
               </div>
             </q-expansion-item>
-            <q-expansion-item v-if="!istGast" label="Zahlung / SEPA" dense icon="payments">
+            <q-expansion-item v-if="!istGast && bankdatenSichtbar" label="Zahlung / SEPA" dense icon="payments">
               <div class="q-gutter-sm q-pt-sm">
                 <q-input v-model="form.iban" label="IBAN" outlined dense :readonly="!canWrite" :rules="[ibanRule]" />
                 <q-input v-model="form.bic" label="BIC" outlined dense :readonly="!canWrite" />
@@ -714,6 +714,9 @@ const alterImFormular = computed(() => alterAus(form.value.geburtsdatum))
 
 const canWrite = computed(() => auth.hasPermission('personen.write'))
 const canDelete = computed(() => auth.hasPermission('personen.delete'))
+// Ohne Bankdaten-Recht liefert das Backend leere Felder; sie als „nicht hinterlegt"
+// anzuzeigen wäre falsch, deshalb entfällt der Abschnitt ganz.
+const bankdatenSichtbar = computed(() => form.value.bankdaten_sichtbar !== false)
 const canSeeTeams = computed(() => auth.hasPermission('mannschaften.read'))
 const canSeeFinanzen = computed(() => auth.hasPermission('beitraege.read') || auth.hasPermission('gebuehren.read'))
 

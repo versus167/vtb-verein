@@ -70,6 +70,15 @@ den Kader der eigenen, ganz ohne `mannschaften.*`. Die Oberfläche richtet sich 
 `darf_bearbeiten`/`darf_loeschen`/`darf_kader_verwalten` je Team, nicht nach dem
 globalen Key.
 
+### Bankdaten gehören nicht zu `personen.read`
+
+IBAN, BIC, Kontoinhaber und SEPA-Mandat liefert das Backend nur mit
+`personen.write` oder `beitraege.read` aus (jeweils im Abteilungs-Scope des
+Rechts, `scope.py::BANKDATEN_RECHTE`). Wer Mitglieder nur ansehen darf – Regelfall
+Abteilungsleiter –, bekommt leere Felder und `bankdaten_sichtbar: false`; in der
+Historie steht nur, *dass* sich die Bankverbindung geändert hat. Das eigene Profil
+ist davon unberührt.
+
 ### Delegationsregel: Niemand vergibt, was er selbst nicht hat
 
 Vier Türen verändern die Rechte eines anderen Users. Zwei sind seit jeher

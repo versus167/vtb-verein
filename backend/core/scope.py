@@ -118,6 +118,42 @@ def require_abteilung(user, abteilung_id: int | None,
         )
 
 
+# --- Bankdaten --------------------------------------------------------------
+# `personen.read` zeigt Stammdaten, aber keine Bankverbindung: Wer Mitglieder nur
+# ansehen darf (Regelfall Abteilungsleiter), braucht sie nicht. Sichtbar ist sie
+# für alle, die sie pflegen (personen.write) oder abrechnen – die Beitragsseiten
+# zeigen die IBAN mit beitraege.read ohnehin.
+BANKDATEN_RECHTE = (Permission.PERSONEN_WRITE, Permission.BEITRAEGE_READ)
+BANKDATEN_FELDER = ('iban', 'bic', 'kontoinhaber', 'sepa_mandatsref', 'sepa_mandatsdatum')
+
+
+def bankdaten_mitglied_ids(user, db) -> set[int] | None:
+    """Mitglieder, deren Bankdaten der User sehen darf (None = alle) – für Listen."""
+    ids: set[int] = set()
+    for recht in BANKDATEN_RECHTE:
+        sichtbar = visible_mitglied_ids(user, db, recht)
+        if sichtbar is None:
+            return None
+        ids |= sichtbar
+    return ids
+
+
+def darf_bankdaten(user, db, mitglied_id: int | None) -> bool:
+    """Wie :func:`bankdaten_mitglied_ids`, für ein einzelnes Mitglied."""
+    return any(darf_mitglied(user, db, mitglied_id, recht) for recht in BANKDATEN_RECHTE)
+
+
+def bankdaten_filtern(daten: dict, sichtbar: bool) -> dict:
+    """Leert die Bankfelder, wenn sie nicht sichtbar sind, und sagt es dazu.
+
+    Ohne das Flag wäre „keine IBAN hinterlegt" nicht von „darfst du nicht sehen"
+    zu unterscheiden.
+    """
+    if not sichtbar:
+        daten = {**daten, **{f: None for f in BANKDATEN_FELDER if f in daten}}
+    return {**daten, 'bankdaten_sichtbar': sichtbar}
+
+
 def visible_schloss_ids(user, db, permission: str = Permission.SCHLIESSANLAGE_READ) -> set[int] | None:
     """Sichtbare Schloss-IDs gemäß Abteilungs-Scope des Users (Phase 3, analog
     :func:`visible_mitglied_ids`).

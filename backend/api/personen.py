@@ -11,7 +11,10 @@ from app.services.person_service import PersonService
 from app.services.user_service import UserService
 from ..core.deps import CurrentUser, DB
 from ..core.authz import authorize_role_assignment
-from ..core.scope import require_mitglied, require_person, visible_mitglied_ids
+from ..core.scope import (
+    BANKDATEN_FELDER, bankdaten_filtern, bankdaten_mitglied_ids, darf_bankdaten,
+    require_mitglied, require_person, visible_mitglied_ids,
+)
 from ..core.validation import iban_or_422, mailadresse_or_422
 from .auth import _client_ip, _ts_iso
 
@@ -289,10 +292,12 @@ def _apply_art(db, m, art: str) -> None:
         m.mitgliedsnummer = db.get_next_mitgliedsnummer()
 
 
-def _mitglied_to_dict(m) -> dict:
+def _mitglied_to_dict(m, *, bankdaten: bool = False) -> dict:
+    """``bankdaten`` ist bewusst standardmäßig aus: Wer es vergisst, zeigt zu wenig,
+    nicht zu viel."""
     if m is None:
         return None
-    return {
+    return bankdaten_filtern({
         'id': m.id,
         'mitgliedsnummer': m.mitgliedsnummer,
         'vorname': m.vorname,
@@ -324,7 +329,7 @@ def _mitglied_to_dict(m) -> dict:
         'created_by': m.created_by,
         'updated_at': m.updated_at,
         'updated_by': m.updated_by,
-    }
+    }, bankdaten)
 
 
 def _aktiv_oder_kuenftig(von, bis) -> bool:
@@ -374,7 +379,8 @@ def _hat_passwort(user) -> bool:
 
 def _person_row(user, mitglied, abteilungen: list, funktionen: list,
                 last_edited: Optional[str] = None,
-                lizenz_aktuell_gueltig: Optional[bool] = None) -> dict:
+                lizenz_aktuell_gueltig: Optional[bool] = None,
+                *, bankdaten: bool = False) -> dict:
     # In der Personenliste aktive UND erst künftig beginnende Abteilungen/Funktionen
     # zeigen; bereits abgelaufene bleiben ausgeblendet. Künftige (von in der Zukunft)
     # kennzeichnet das Frontend mit „ab <Beginndatum>" (Ticket #91).
@@ -412,7 +418,7 @@ def _person_row(user, mitglied, abteilungen: list, funktionen: list,
         # HEUTE im Trainerlizenz-Fenster (server-seitig per CURRENT_DATE berechnet).
         'lizenz_aktuell_gueltig': bool(lizenz_aktuell_gueltig),
         'user_version': user.version if user else None,
-        'mitglied': _mitglied_to_dict(mitglied),
+        'mitglied': _mitglied_to_dict(mitglied, bankdaten=bankdaten),
         'abteilungen': [
             {
                 'id': z.id,
@@ -448,6 +454,7 @@ def list_personen(user: CurrentUser, db: DB):
     # Abteilungs-Scope (Stufe E): nur-scoped personen.read → nur Mitglieder der
     # erlaubten Abteilungen; reine Benutzerkonten ohne Mitglied bleiben dann verborgen.
     visible = visible_mitglied_ids(user, db)
+    bank_ids = bankdaten_mitglied_ids(user, db)
     with db.conn.cursor() as cur:
         cur.execute(f"""
             SELECT * FROM (
@@ -531,7 +538,8 @@ def list_personen(user: CurrentUser, db: DB):
         funktionen = db.list_mitglied_funktionen(m_obj.id) if m_obj else []
         result.append(_person_row(u_obj, m_obj, abteilungen, funktionen,
                                   last_edited=r['last_edited'],
-                                  lizenz_aktuell_gueltig=r['lizenz_aktuell_gueltig']))
+                                  lizenz_aktuell_gueltig=r['lizenz_aktuell_gueltig'],
+                                  bankdaten=bank_ids is None or r['m_id'] in bank_ids))
     return result
 
 
@@ -544,6 +552,7 @@ def list_deleted_personen(user: CurrentUser, db: DB):
     # dieselben Stammdaten, nur mit Löschvermerk. Die Zuordnungen überleben den
     # Soft-Delete (s. PersonService.delete_person), der Filter greift also auch hier.
     visible = visible_mitglied_ids(user, db, Permission.PERSONEN_DELETE)
+    bank_ids = bankdaten_mitglied_ids(user, db)
     with db.conn.cursor() as cur:
         cur.execute("""
             SELECT * FROM (
@@ -607,7 +616,8 @@ def list_deleted_personen(user: CurrentUser, db: DB):
         if visible is not None and (m_obj is None or m_obj.id not in visible):
             continue  # außerhalb des erlaubten Abteilungs-Scopes
         # Abteilungen/Funktionen im Papierkorb nicht nötig → leere Listen
-        person = _person_row(u_obj, m_obj, [], [])
+        person = _person_row(u_obj, m_obj, [], [],
+                             bankdaten=bank_ids is None or r['m_id'] in bank_ids)
         person['deleted_at'] = r['del_at']
         person['deleted_by'] = r['del_by']
         result.append(person)
@@ -804,7 +814,8 @@ def zugang_freischalten(mitglied_id: int, data: ZugangFreischalten, request: Req
     m = db.get_mitglied(mitglied_id)
     abteilungen = db.list_mitglied_abteilungen(m.id)
     funktionen = db.list_mitglied_funktionen(m.id)
-    return _person_row(u, m, abteilungen, funktionen)
+    return _person_row(u, m, abteilungen, funktionen,
+                       bankdaten=darf_bankdaten(user, db, m.id if m else None))
 
 
 @router.post("/mitglied/{mitglied_id}/zugang/einladung")
@@ -1022,7 +1033,7 @@ def create_person(data: PersonCreate, user: CurrentUser, db: DB):
             )
             abteilungen = db.list_mitglied_abteilungen(m.id)
             funktionen = db.list_mitglied_funktionen(m.id)
-            return _person_row(None, m, abteilungen, funktionen)
+            return _person_row(None, m, abteilungen, funktionen, bankdaten=True)
         else:
             # Login-Account anlegen: nur mit dem Recht, Berechtigungen zu vergeben.
             _require_permissions(user)
@@ -1069,7 +1080,8 @@ def update_person_user(user_id: int, data: PersonUserUpdate, user: CurrentUser, 
         m = db.get_mitglied_by_user_id(user_id)
     abteilungen = db.list_mitglied_abteilungen(m.id) if m else []
     funktionen = db.list_mitglied_funktionen(m.id) if m else []
-    return _person_row(u, m, abteilungen, funktionen)
+    return _person_row(u, m, abteilungen, funktionen,
+                       bankdaten=darf_bankdaten(user, db, m.id if m else None))
 
 
 @router.put("/{user_id}/mitglied")
@@ -1115,7 +1127,8 @@ def update_person_mitglied(user_id: int, data: PersonMitgliedUpdate, user: Curre
     u = db.get_user_by_id(user_id)
     abteilungen = db.list_mitglied_abteilungen(m.id)
     funktionen = db.list_mitglied_funktionen(m.id)
-    return _person_row(u, db.get_mitglied_by_user_id(user_id), abteilungen, funktionen)
+    return _person_row(u, db.get_mitglied_by_user_id(user_id), abteilungen, funktionen,
+                       bankdaten=True)
 
 
 @router.post("/{user_id}/mitglied", status_code=status.HTTP_201_CREATED)
@@ -1155,7 +1168,7 @@ def create_mitglied_fuer_user(user_id: int, data: PersonMitgliedUpdate, user: Cu
         mitglied.telefon = data.telefon
     abteilungen = db.list_mitglied_abteilungen(mitglied.id)
     funktionen = db.list_mitglied_funktionen(mitglied.id)
-    return _person_row(u, mitglied, abteilungen, funktionen)
+    return _person_row(u, mitglied, abteilungen, funktionen, bankdaten=True)
 
 
 @router.put("/mitglied/{mitglied_id}")
@@ -1205,7 +1218,8 @@ def update_mitglied_direkt(mitglied_id: int, data: PersonMitgliedUpdate, user: C
     u = db.get_user_by_id(m.user_id) if m.user_id else None
     abteilungen = db.list_mitglied_abteilungen(m.id)
     funktionen = db.list_mitglied_funktionen(m.id)
-    return _person_row(u, db.get_mitglied(mitglied_id), abteilungen, funktionen)
+    return _person_row(u, db.get_mitglied(mitglied_id), abteilungen, funktionen,
+                       bankdaten=True)
 
 
 @router.post("/mitglied/{mitglied_id}/nutzer", status_code=status.HTTP_201_CREATED)
@@ -1246,7 +1260,8 @@ def create_nutzer_fuer_mitglied(mitglied_id: int, data: NutzerFuerMitgliedCreate
     m = db.get_mitglied(mitglied_id)
     abteilungen = db.list_mitglied_abteilungen(m.id)
     funktionen = db.list_mitglied_funktionen(m.id)
-    return _person_row(u, m, abteilungen, funktionen)
+    return _person_row(u, m, abteilungen, funktionen,
+                       bankdaten=darf_bankdaten(user, db, m.id if m else None))
 
 
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -1285,7 +1300,8 @@ def restore_person(user_id: int, user: CurrentUser, db: DB):
     m = db.get_mitglied_by_user_id(user_id)
     abteilungen = db.list_mitglied_abteilungen(m.id) if m else []
     funktionen = db.list_mitglied_funktionen(m.id) if m else []
-    return _person_row(u, m, abteilungen, funktionen)
+    return _person_row(u, m, abteilungen, funktionen,
+                       bankdaten=darf_bankdaten(user, db, m.id if m else None))
 
 
 @router.post("/mitglied/{mitglied_id}/restore")
@@ -1299,7 +1315,22 @@ def restore_mitglied_ohne_user(mitglied_id: int, user: CurrentUser, db: DB):
     m = db.get_mitglied(mitglied_id)
     abteilungen = db.list_mitglied_abteilungen(m.id)
     funktionen = db.list_mitglied_funktionen(m.id)
-    return _person_row(None, m, abteilungen, funktionen)
+    return _person_row(None, m, abteilungen, funktionen,
+                       bankdaten=darf_bankdaten(user, db, m.id))
+
+
+def _mitglied_stamm_history(user, db, mitglied_id: int) -> list[dict]:
+    """Stammdaten-Versionen; ohne Bankdaten-Recht nur *dass* sie sich geändert haben
+    (``bankdaten_geaendert``), sonst stünde in der Anzeige eine leere Änderung."""
+    sichtbar = darf_bankdaten(user, db, mitglied_id)
+    out, vorher = [], None
+    for h in db.get_mitglied_history(mitglied_id):
+        bank = [h.get(f) for f in BANKDATEN_FELDER]
+        zeile = bankdaten_filtern(h, sichtbar)
+        zeile['bankdaten_geaendert'] = vorher is not None and bank != vorher
+        out.append(zeile)
+        vorher = bank
+    return out
 
 
 def _mitglied_abteilung_history(db, mitglied_id: int) -> list[dict]:
@@ -1405,7 +1436,7 @@ def get_person_history(user_id: int, user: CurrentUser, db: DB):
             prev_hash = cur_hash
 
     mitglied = db.get_mitglied_by_user_id(user_id)
-    mitglied_history = db.get_mitglied_history(mitglied.id) if mitglied else []
+    mitglied_history = _mitglied_stamm_history(user, db, mitglied.id) if mitglied else []
     abteilung_history = _mitglied_abteilung_history(db, mitglied.id) if mitglied else []
 
     mid = mitglied.id if mitglied else None
@@ -1436,7 +1467,7 @@ def get_mitglied_history_direkt(mitglied_id: int, user: CurrentUser, db: DB):
         raise HTTPException(status_code=404, detail="Mitglied nicht gefunden")
     return {
         'user': [],
-        'mitglied': db.get_mitglied_history(mitglied_id),
+        'mitglied': _mitglied_stamm_history(user, db, mitglied_id),
         'abteilungen': _mitglied_abteilung_history(db, mitglied_id),
         'funktionen': _mitglied_funktion_history(db, mitglied_id),
         'kontakte': _mitglied_kontakt_history(db, mitglied_id),
@@ -1451,7 +1482,7 @@ def get_mitglied_history_direkt(mitglied_id: int, user: CurrentUser, db: DB):
 @router.get("/mein-mitglied")
 def get_mein_mitglied(user: CurrentUser, db: DB):
     m = db.get_mitglied_by_user_id(user.id)
-    return _mitglied_to_dict(m)
+    return _mitglied_to_dict(m, bankdaten=True)  # die eigenen
 
 
 @router.put("/mein-mitglied")
@@ -1475,4 +1506,4 @@ def update_mein_mitglied(data: MeinMitgliedUpdate, user: CurrentUser, db: DB):
     ok = db.update_mitglied(m, updated_by=user.username)
     if not ok:
         raise HTTPException(status_code=409, detail="Versionskonflikt – bitte Seite neu laden")
-    return _mitglied_to_dict(db.get_mitglied_by_user_id(user.id))
+    return _mitglied_to_dict(db.get_mitglied_by_user_id(user.id), bankdaten=True)
