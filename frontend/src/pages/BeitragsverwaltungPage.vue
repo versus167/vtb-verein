@@ -131,7 +131,7 @@
                   auch Passive
                 </q-chip>
                 <q-chip v-if="r.bedingung_funktionen && r.bedingung_funktionen.length" dense size="sm" color="indigo" text-color="white">
-                  Funktion: {{ bedingungText(r) }}
+                  Nur: {{ bedingungText(r) }}
                 </q-chip>
                 <q-chip v-if="r.ausnahme_funktionen && r.ausnahme_funktionen.length" dense size="sm" color="deep-orange" text-color="white">
                   Ausnahme: {{ ausnahmeText(r) }}
@@ -450,16 +450,17 @@
           </q-banner>
           <div>
             <div class="text-caption text-grey-7 q-mb-xs">
-              Bedingung: nur für bestimmte Funktionen (leer = alle). Je Zeile eine
-              Funktion mit optionaler Abteilung – gemeint ist die Abteilung, für die
-              jemand die Funktion innehat; leer = vereinsweit.
+              Bedingung: Beitrag nur für bestimmte Funktionen oder Abteilungen (keine
+              Zeile = alle). Mit Funktion ist die Abteilung gemeint, für die jemand sie
+              innehat; nur Abteilung = alle ihre Mitglieder, auch wenn sie noch in
+              anderen Abteilungen sind.
             </div>
             <div v-for="(e, i) in regelForm.bedingung_eintraege" :key="i"
                  class="row q-col-gutter-sm items-center q-mb-xs">
               <q-select
                 v-model="e.funktion"
                 :options="funktionOptionen" emit-value map-options
-                label="Funktion" outlined dense class="col" />
+                label="Funktion (leer = alle Mitglieder)" outlined dense clearable class="col" />
               <q-select
                 v-model="e.abteilung_id"
                 :options="abteilungOptions" option-value="id" option-label="name"
@@ -473,15 +474,16 @@
           </div>
           <div>
             <div class="text-caption text-grey-7 q-mb-xs">
-              Ausnahmen: Funktionen vom Beitrag ausschließen (leer = keine). Je Zeile eine
-              Funktion mit optionaler Abteilung – leer = vereinsweit.
+              Ausnahmen: vom Beitrag ausschließen (keine Zeile = keine Ausnahme). Je Zeile
+              eine Funktion, eine Abteilung oder beides – nur Abteilung = alle ihre
+              Mitglieder, auch wenn sie noch in anderen Abteilungen sind.
             </div>
             <div v-for="(e, i) in regelForm.ausnahme_eintraege" :key="i"
                  class="row q-col-gutter-sm items-center q-mb-xs">
               <q-select
                 v-model="e.funktion"
                 :options="funktionOptionen" emit-value map-options
-                label="Funktion" outlined dense class="col" />
+                label="Funktion (leer = alle Mitglieder)" outlined dense clearable class="col" />
               <q-select
                 v-model="e.abteilung_id"
                 :options="abteilungOptions" option-value="id" option-label="name"
@@ -575,17 +577,19 @@ function abteilungLabel(id) {
 }
 // Einschlüsse als Text: je Funktion mit optionaler Abteilung (index-gleiche Arrays).
 function bedingungText(r) {
-  const ids = r.bedingung_abteilung_ids || []
-  return (r.bedingung_funktionen || [])
-    .map((f, i) => funktionLabel(f) + (ids[i] != null ? ` (${abteilungLabel(ids[i])})` : ''))
-    .join(', ')
+  return eintraegeText(r.bedingung_funktionen, r.bedingung_abteilung_ids)
 }
 // Ausnahmen als Text: je Funktion mit optionaler Abteilung (index-gleiche Arrays).
 function ausnahmeText(r) {
-  const ids = r.ausnahme_abteilung_ids || []
-  return (r.ausnahme_funktionen || [])
-    .map((f, i) => funktionLabel(f) + (ids[i] != null ? ` (${abteilungLabel(ids[i])})` : ''))
-    .join(', ')
+  return eintraegeText(r.ausnahme_funktionen, r.ausnahme_abteilung_ids)
+}
+// Ohne Funktion ist die Mitgliedschaft in der Abteilung gemeint.
+function eintraegeText(funktionen, abteilungIds) {
+  const ids = abteilungIds || []
+  return (funktionen || []).map((f, i) => {
+    if (!f) return `alle in ${abteilungLabel(ids[i])}`
+    return funktionLabel(f) + (ids[i] != null ? ` (${abteilungLabel(ids[i])})` : '')
+  }).join(', ')
 }
 const turnusOptions = [
   { label: 'Monatlich',     value: 'monat' },
@@ -731,16 +735,18 @@ async function saveRegel() {
   regelSaving.value = true
   regelError.value = ''
   try {
-    // Bedingung-/Ausnahme-Zeilen ohne gewählte Funktion verwerfen, dann in index-gleiche Arrays aufspalten.
-    const bedingungen = (regelForm.value.bedingung_eintraege || []).filter(e => e.funktion)
-    const ausnahmen = (regelForm.value.ausnahme_eintraege || []).filter(e => e.funktion)
+    // Nur ganz leere Bedingung-/Ausnahme-Zeilen verwerfen, dann in index-gleiche Arrays
+    // aufspalten. Funktion leer + Abteilung gesetzt = alle Mitglieder der Abteilung.
+    const ausgefuellt = e => e.funktion || e.abteilung_id != null
+    const bedingungen = (regelForm.value.bedingung_eintraege || []).filter(ausgefuellt)
+    const ausnahmen = (regelForm.value.ausnahme_eintraege || []).filter(ausgefuellt)
     const payload = {
       ...regelForm.value,
       betrag_pro_monat: Number(regelForm.value.betrag_pro_monat),
       gueltig_bis: regelForm.value.gueltig_bis || null,
-      bedingung_funktionen: bedingungen.map(e => e.funktion),
+      bedingung_funktionen: bedingungen.map(e => e.funktion || null),
       bedingung_abteilung_ids: bedingungen.map(e => e.abteilung_id ?? null),
-      ausnahme_funktionen: ausnahmen.map(e => e.funktion),
+      ausnahme_funktionen: ausnahmen.map(e => e.funktion || null),
       ausnahme_abteilung_ids: ausnahmen.map(e => e.abteilung_id ?? null),
       bedingung_alter_min: regelForm.value.bedingung_alter_min === '' || regelForm.value.bedingung_alter_min == null ? null : Number(regelForm.value.bedingung_alter_min),
       bedingung_alter_max: regelForm.value.bedingung_alter_max === '' || regelForm.value.bedingung_alter_max == null ? null : Number(regelForm.value.bedingung_alter_max),

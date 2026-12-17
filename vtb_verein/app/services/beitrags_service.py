@@ -271,7 +271,7 @@ def _funktions_monate(monate: list[tuple[int, int]], rows) -> dict[int, dict]:
 
 
 def funktions_monats_restriktion(regel, mitglied_ids, monate: list[tuple[int, int]],
-                                 funktion_rows) -> dict[int, dict]:
+                                 funktion_rows, mitgliedschaft_rows=()) -> dict[int, dict]:
     """Bestimmt je Mitglied die Monats-Restriktion aus Funktions-Einschlüssen/-Ausnahmen.
 
     Funktions-/Ausnahme-Bedingungen wirken **zeitraumgenau**: ein Monat zählt für die
@@ -285,9 +285,13 @@ def funktions_monats_restriktion(regel, mitglied_ids, monate: list[tuple[int, in
     kaum auf, weil beides meist zusammenfällt – bei `passiv` ist es genau der
     Unterschied.
 
+    Ein Paar **ohne Funktion** (None) meint die bloße Mitgliedschaft in der Abteilung –
+    „kein Vereinsbeitrag für alle in Abteilung X", unabhängig von weiteren Abteilungen
+    und einschließlich der Passiven. Nur dafür werden die `mitgliedschaft_rows`
+    (mitglied_id, abteilung_id, von, bis) gebraucht.
+
     Mehrere Einschlüsse bzw. Ausnahmen werden je Mitglied **vereinigt** (ODER über die
-    Paare). Ein Paar mit Abteilungsbezug zählt nur in Monaten, in denen Funktion **und**
-    Abteilungsmitgliedschaft bestanden (None = vereinsweit).
+    Paare).
 
     Returns {mid: {'incl': set | None, 'excl': set}}:
       - 'incl' None  → die Regel hat keine Einschluss-Funktionen (keine Einschränkung).
@@ -295,14 +299,22 @@ def funktions_monats_restriktion(regel, mitglied_ids, monate: list[tuple[int, in
       - 'excl' set   → diese Monate werden abgezogen.
     """
     funktion_monate = _funktions_monate(monate, funktion_rows)
+    # Mitgliedschaften laufen als Zeilen ohne Funktion durch dieselbe Aggregation.
+    mitglied_monate = _funktions_monate(
+        monate, [{**r, 'funktion': None} for r in mitgliedschaft_rows])
 
-    def _paar_monate(mid: int, funktion: str, abt_id) -> set:
+    def _paar_monate(mid: int, funktion: Optional[str], abt_id) -> set:
         """Monate, in denen die Funktion für die verlangte Abteilung bestand.
 
         `abt_id is None` im Paar heißt „egal wo" und nimmt alle Zeilen. Umgekehrt
         zählt eine **vereinsweit** eingetragene Funktion (Zeile ohne Abteilung)
         auch bei einem Paar mit Abteilung mit: Sie gilt überall.
+
+        Ohne Funktion zählt die Mitgliedschaft in der Abteilung. Ein ganz leeres
+        Paar trifft niemanden (die API weist es ab).
         """
+        if funktion is None:
+            return mitglied_monate.get(mid, {}).get(None, {}).get(abt_id, set())
         je_abteilung = funktion_monate.get(mid, {}).get(funktion, {})
         if abt_id is None:
             return set().union(*je_abteilung.values()) if je_abteilung else set()
@@ -585,13 +597,30 @@ class BeitragsService:
             cur.execute(sql, list(mitglied_ids) + list(funktionen))
             return [dict(r) for r in cur.fetchall()]
 
+    def _mitgliedschaft_intervalle(self, mitglied_ids: set[int]) -> list[dict]:
+        """Abteilungs-Mitgliedschaften (`von`/`bis`) der Mitglieder."""
+        if not mitglied_ids:
+            return []
+        with self.db.conn.cursor() as cur:
+            cur.execute(
+                "SELECT mitglied_id, abteilung_id, von, bis FROM mitglied_abteilung "
+                "WHERE deleted_at IS NULL AND mitglied_id = ANY(%s)",
+                (list(mitglied_ids),))
+            return [dict(r) for r in cur.fetchall()]
+
     def _funktions_restriktion(self, regel: Beitragsregel, mitglied_ids: set[int],
                                monate: list[tuple[int, int]]) -> dict[int, dict]:
-        """Lädt die Funktions-Intervalle und delegiert an die reine Berechnung
-        `funktions_monats_restriktion` (Einschluss-/Ausnahme-Monate je Mitglied)."""
+        """Lädt die Funktions- und Mitgliedschafts-Intervalle und delegiert an die reine
+        Berechnung `funktions_monats_restriktion` (Einschluss-/Ausnahme-Monate je Mitglied)."""
         funktionen = set(regel.bedingung_funktionen or []) | set(regel.ausnahme_funktionen or [])
+        # Einträge ohne Funktion meinen die Abteilungsmitgliedschaft selbst.
+        nur_abteilung = None in funktionen
+        funktionen.discard(None)
         funktion_rows = self._funktion_intervalle(mitglied_ids, funktionen)
-        return funktions_monats_restriktion(regel, mitglied_ids, monate, funktion_rows)
+        mitgliedschaft_rows = (
+            self._mitgliedschaft_intervalle(mitglied_ids) if nur_abteilung else [])
+        return funktions_monats_restriktion(
+            regel, mitglied_ids, monate, funktion_rows, mitgliedschaft_rows)
 
     def _betroffene_mitglieder(self, regel: Beitragsregel, stichtag_str: str,
                                periode_start: date, periode_ende: date,

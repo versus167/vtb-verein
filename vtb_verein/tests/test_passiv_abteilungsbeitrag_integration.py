@@ -225,6 +225,49 @@ def test_ohne_bedingung_und_ohne_ausnahme_zahlen_alle(db, abteilung):
     assert _monate(db, passiv.id, regel.id) == 3
 
 
+# ------------------------------------------- nur Abteilung, keine Funktion genannt
+
+def test_vereinsbeitrag_nicht_fuer_mitglieder_einer_abteilung(db, abteilung):
+    """„Kein Vereinsbeitrag für alle in Abteilung X", egal wo sie sonst noch sind.
+    Gespeichert als Ausnahme ohne Funktion – die muss das Neuladen und ein
+    Bearbeiten überstehen."""
+    from app.models.beitrag import Beitragsregel
+    zweite = _abteilung(db, "PT-Volleyball")
+    nur_x, beide, nur_andere, ohne = (
+        _mitglied(db, n) for n in ("NurX", "Beide", "NurAndere", "Ohne"))
+    _zuordnen(db, nur_x.id, abteilung)
+    _zuordnen(db, beide.id, abteilung)
+    _zuordnen(db, beide.id, zweite)
+    _zuordnen(db, nur_andere.id, zweite)
+    regel = db.beitragsregeln.create(
+        Beitragsregel(name="PT-Vereinsbeitrag", abteilung_id=None, betrag_pro_monat=9.0,
+                      einzug_turnus="quartal", gueltig_ab="2020-01-01",
+                      ausnahme_funktionen=[None], ausnahme_abteilung_ids=[abteilung]),
+        created_by=MARKE)
+    assert db.beitragsregeln.update(regel, updated_by=MARKE)
+    geladen = db.beitragsregeln.get(regel.id)
+    assert (geladen.ausnahme_funktionen, geladen.ausnahme_abteilung_ids) == ([None], [abteilung])
+
+    assert _monate(db, nur_x.id, regel.id) == 0
+    assert _monate(db, beide.id, regel.id) == 0
+    assert _monate(db, nur_andere.id, regel.id) == 3
+    assert _monate(db, ohne.id, regel.id) == 3
+
+
+def test_funktionsschutz_sieht_funktionen_neben_leeren_eintraegen(db, abteilung):
+    """NULL im Array darf den Löschschutz der Funktionsverwaltung nicht aushebeln."""
+    from app.models.beitrag import Beitragsregel
+    db.beitragsregeln.create(
+        Beitragsregel(name="PT-Gemischt", betrag_pro_monat=9.0, gueltig_ab="2020-01-01",
+                      bedingung_funktionen=[None], bedingung_abteilung_ids=[abteilung],
+                      ausnahme_funktionen=[None, "pt_funktion"],
+                      ausnahme_abteilung_ids=[abteilung, None]),
+        created_by=MARKE)
+
+    assert db.beitragsregeln.nennt_funktion("pt_funktion")
+    assert not db.beitragsregeln.nennt_funktion("pt_andere")
+
+
 # ------------------------------------------------------------ ganze Abrechnung
 
 def test_abrechnung_erzeugt_keine_sollstellung_fuer_passive(db, abteilung):

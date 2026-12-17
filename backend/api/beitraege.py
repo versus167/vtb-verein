@@ -33,8 +33,20 @@ def _bekannte_funktionen_or_422(db, data) -> None:
     Funktions-Schlüssel hängt: Ein Tippfehler ergäbe eine Bedingung, auf die
     niemand passt – die Regel bliebe stumm, und auffallen würde das erst, wenn
     die Beiträge eines Quartals fehlen.
+
+    Ein Eintrag ohne Funktion (None) meint alle Mitglieder der gepaarten Abteilung
+    und braucht deshalb eine; ganz leer hätte er keine Bedeutung.
     """
-    genannt = list(data.bedingung_funktionen or []) + list(data.ausnahme_funktionen or [])
+    for funktionen, abteilungen in (
+            (data.bedingung_funktionen, data.bedingung_abteilung_ids),
+            (data.ausnahme_funktionen, data.ausnahme_abteilung_ids)):
+        for i, funktion in enumerate(funktionen or []):
+            if funktion is None and (i >= len(abteilungen or []) or abteilungen[i] is None):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Bedingung/Ausnahme braucht eine Funktion oder eine Abteilung")
+    genannt = [f for f in list(data.bedingung_funktionen or []) + list(data.ausnahme_funktionen or [])
+               if f is not None]
     if not genannt:
         return
     bekannt = set(db.funktionen.list_keys())
@@ -61,10 +73,11 @@ class RegelCreate(BaseModel):
     einzug_turnus: str = 'quartal'
     gueltig_ab: str
     gueltig_bis: Optional[str] = None
-    bedingung_funktionen: list[str] = []
+    # None als Funktion = alle Mitglieder der gepaarten Abteilung (gilt auch für die Ausnahmen)
+    bedingung_funktionen: list[Optional[str]] = []
     # Index-gleich zu bedingung_funktionen: je Einschluss eine optionale Abteilung (None = vereinsweit)
     bedingung_abteilung_ids: list[Optional[int]] = []
-    ausnahme_funktionen: list[str] = []
+    ausnahme_funktionen: list[Optional[str]] = []
     # Index-gleich zu ausnahme_funktionen: je Ausnahme eine optionale Abteilung (None = vereinsweit)
     ausnahme_abteilung_ids: list[Optional[int]] = []
     bedingung_alter_min: Optional[int] = None
