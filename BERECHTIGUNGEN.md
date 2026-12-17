@@ -61,6 +61,15 @@ Adresse, Geburtsdatum und Bankverbindung.
 Bausteine: `has_permission_global()`, `has_permission_for_abteilung()`,
 `allowed_abteilungen()` (alle in `app/models/user.py`).
 
+**Mannschaften** folgen derselben Regel: `mannschaften.read/write/delete` aus einer
+abteilungsgebundenen Funktion gelten nur für die Teams dieser Abteilung – auch beim
+Verschieben (Herkunft *und* Ziel) und bei der Kandidatenliste, die Geburtsdaten
+trägt. Teams ohne Abteilung verlangen das vereinsweite Recht. Daneben bleibt der
+Weg über den Kader (#121): ÜL/Betreuer sehen die Teams ihrer Abteilung und pflegen
+den Kader der eigenen, ganz ohne `mannschaften.*`. Die Oberfläche richtet sich nach
+`darf_bearbeiten`/`darf_loeschen`/`darf_kader_verwalten` je Team, nicht nach dem
+globalen Key.
+
 ### Delegationsregel: Niemand vergibt, was er selbst nicht hat
 
 Vier Türen verändern die Rechte eines anderen Users. Zwei sind seit jeher

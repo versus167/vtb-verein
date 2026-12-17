@@ -200,7 +200,8 @@ def test_audit_trigger_schreibt_den_spitznamen_mit(db):
 # Ein Kader-Betreuer OHNE globales mannschaften.write – genau der Fall, für den
 # der Spitzname am Kader hängt und nicht am Mitglied.
 _BETREUER = SimpleNamespace(id=4242, username='betreuer', role='mitglied',
-                            has_permission=lambda p: False)
+                            has_permission=lambda p: False,
+                            allowed_abteilungen=lambda p: set())
 
 
 def _als_betreuer(db, mannschaft_id):
