@@ -76,8 +76,8 @@ def test_diff_termin_meldet_nur_geaenderte_felder():
     neu = _termin(ort='Halle 2', beginn='2026-07-23T19:00')
     zeilen = tn.diff_termin(alt, neu)
     assert zeilen == [
-        'Beginn: Mi., 22.07.2026 18:30 → Do., 23.07.2026 19:00',
-        'Ort: Halle 1 → Halle 2',
+        'Neuer Beginn: Do., 23.07.2026 19:00',
+        'Neuer Ort: Halle 2',
     ]
 
 
@@ -86,9 +86,14 @@ def test_diff_termin_leer_bei_no_op():
     assert tn.diff_termin(t, _termin(ort='Halle 1', beschreibung='Bitte pünktlich')) == []
 
 
-def test_diff_termin_none_wird_strich():
+def test_diff_termin_neuer_wert_ohne_alten():
     zeilen = tn.diff_termin(_termin(), _termin(treffpunkt='Eingang'))
-    assert zeilen == ['Treffpunkt: – → Eingang']
+    assert zeilen == ['Neuer Treffpunkt: Eingang']
+
+
+def test_diff_termin_geleertes_feld_entfaellt():
+    zeilen = tn.diff_termin(_termin(treffpunkt='Eingang'), _termin())
+    assert zeilen == ['Treffpunkt entfällt']
 
 
 # ----------------------------------------------------------------------- Versand
@@ -149,11 +154,14 @@ def test_notify_termin_erreicht_gaeste(gesendet):
 
 def test_notify_termin_geaendert_mit_diff(gesendet):
     db = _StubDB(kader_user_ids=[2], users={2: SimpleNamespace(id=2, active=True)})
+    aenderungen = tn.diff_termin(_termin(ort='Halle 1'), _termin(ort='Halle 2'))
     tn.notify_termin(db, _termin(), tn.AKTION_GEAENDERT, actor_user_id=1,
-                     aenderungen=['Ort: Halle 1 → Halle 2'])
+                     aenderungen=aenderungen)
     _, title, message, _url = gesendet[0]
     assert title == 'Termin geändert – Erste'
-    assert 'Änderungen:' in message and '- Ort: Halle 1 → Halle 2' in message
+    # Nur der neue Stand (Durchstreichen geht in reinem Text nicht zuverlässig).
+    assert message.startswith('Achtung, Änderung am Termin:\n')
+    assert '- Neuer Ort: Halle 2' in message and 'Halle 1' not in message
 
 
 def test_notify_termin_abgesagt_und_reaktiviert(gesendet):
