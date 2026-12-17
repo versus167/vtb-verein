@@ -29,6 +29,8 @@ _TITEL = {
     AKTION_EINGELADEN: 'Einladung',
 }
 
+_AENDERUNG_KOPF = 'Achtung, Änderung am Termin:'
+
 _WOCHENTAGE_KURZ = ('Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.', 'So.')
 _WOCHENTAGE_WOECHENTLICH = ('montags', 'dienstags', 'mittwochs', 'donnerstags',
                             'freitags', 'samstags', 'sonntags')
@@ -46,12 +48,16 @@ _ABWEICHUNG_FELDER = {
     'gegner': 'Gegner', 'entfallen': 'nicht mehr in diesem Auszug',
 }
 
-# Feld → Anzeige-Label, Reihenfolge = Reihenfolge im Änderungs-Diff.
+# Feld → (Anzeige-Label, Label für den neuen Wert in der Text-Meldung),
+# Reihenfolge = Reihenfolge im Änderungs-Diff.
 _DIFF_FELDER = (
-    ('typ', 'Typ'), ('beginn', 'Beginn'), ('ende', 'Ende'), ('ort', 'Ort'),
-    ('treffpunkt', 'Treffpunkt'), ('treffpunkt_zeit', 'Treffpunkt-Zeit'),
-    ('gegner', 'Gegner'), ('heim_auswaerts', 'Heim/Auswärts'),
-    ('beschreibung', 'Beschreibung'),
+    ('typ', 'Typ', 'Neuer Typ'), ('beginn', 'Beginn', 'Neuer Beginn'),
+    ('ende', 'Ende', 'Neues Ende'), ('ort', 'Ort', 'Neuer Ort'),
+    ('treffpunkt', 'Treffpunkt', 'Neuer Treffpunkt'),
+    ('treffpunkt_zeit', 'Treffpunkt-Zeit', 'Neue Treffpunkt-Zeit'),
+    ('gegner', 'Gegner', 'Neuer Gegner'),
+    ('heim_auswaerts', 'Heim/Auswärts', 'Neues Heimrecht'),
+    ('beschreibung', 'Beschreibung', 'Neue Beschreibung'),
 )
 
 
@@ -130,14 +136,22 @@ def _feld_wert(feld: str, wert) -> str:
 
 
 def diff_termin(alt, neu) -> list[str]:
-    """Lesbare Änderungszeilen ('Ort: Halle 1 → Halle 2') zwischen zwei
-    Termin-Ständen; leere Liste, wenn sich fachlich nichts geändert hat
-    (dann wird auch nicht benachrichtigt)."""
+    """Änderungszeilen zwischen zwei Termin-Ständen, nur mit dem neuen Stand
+    ('Neuer Ort: Halle 2', bzw. 'Treffpunkt entfällt' für ein geleertes Feld);
+    leere Liste, wenn sich fachlich nichts geändert hat (dann wird auch nicht
+    benachrichtigt).
+
+    Der bisherige Wert fehlt bewusst: Alle Kanäle sind reiner Text, und dort
+    lässt er sich nicht zuverlässig durchstreichen (das Unicode-
+    Kombinationszeichen zerfällt in Mail-Clients zu einzelnen Strichen). Ein
+    unmarkierter alter Wert läse sich beim Überfliegen wie der gültige.
+    """
     zeilen = []
-    for feld, label in _DIFF_FELDER:
+    for feld, label, neu_label in _DIFF_FELDER:
         a, n = getattr(alt, feld), getattr(neu, feld)
         if a != n:
-            zeilen.append(f"{label}: {_feld_wert(feld, a)} → {_feld_wert(feld, n)}")
+            wert = _feld_wert(feld, n)
+            zeilen.append(f"{label} entfällt" if wert == '–' else f"{neu_label}: {wert}")
     return zeilen
 
 
@@ -207,7 +221,7 @@ def notify_termin(db, termin, aktion: str, actor_user_id: Optional[int],
     title = f"{_TITEL.get(aktion, aktion)} – {m_name}"
     zeilen = [f"{termin_titel(termin, m_name)} am {format_wandzeit(termin.beginn)} ({m_name})"]
     if aktion == AKTION_GEAENDERT and aenderungen:
-        zeilen += ["", "Änderungen:"] + [f"- {z}" for z in aenderungen]
+        zeilen = [_AENDERUNG_KOPF] + zeilen + [""] + [f"- {z}" for z in aenderungen]
     else:
         zeilen += detail_zeilen(termin)
     if aktion == AKTION_ABGESAGT:

@@ -138,7 +138,7 @@ def test_update_mit_flag_meldet_diff(notify_calls):
     antwort = api.update_termin(t.id, _update_payload(t, True, ort='Halle 2'), _ADMIN, db)
     aktion, actor, aenderungen = notify_calls[0]
     assert aktion == tn.AKTION_GEAENDERT and actor == _ADMIN.id
-    assert aenderungen == ['Ort: Halle 1 → Halle 2']
+    assert aenderungen == ['Neuer Ort: Halle 2']
     assert antwort['benachrichtigt'] == 7
     assert antwort['benachrichtigung_ohne_aenderung'] is False
 
@@ -148,7 +148,7 @@ def test_update_beschreibung_meldet_diff(notify_calls):
     t = _termin()
     api.update_termin(t.id, _update_payload(t, True, beschreibung='Halle zu, draußen'),
                       _ADMIN, _DB(t))
-    assert notify_calls[0][2] == ['Beschreibung: – → Halle zu, draußen']
+    assert notify_calls[0][2] == ['Neue Beschreibung: Halle zu, draußen']
 
 
 def test_update_noop_schweigt_trotz_flag(notify_calls):
