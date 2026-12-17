@@ -311,6 +311,25 @@ class TestFunktionsMonatsRestriktion:
         res = funktions_monats_restriktion(regel, {1}, Q4, rows)
         assert res[1]['incl'] == {(2026, 10), (2026, 12)}
 
+    def test_ausnahme_ohne_funktion_meint_die_mitgliedschaft(self):
+        # „Nicht für Mitglieder von Abteilung 5": monatsgenau, weitere Abteilungen egal
+        regel = Beitragsregel(id=1, ausnahme_funktionen=[None], ausnahme_abteilung_ids=[5])
+        mitgliedschaften = [
+            {'mitglied_id': 1, 'abteilung_id': 5, 'von': '2026-11-15', 'bis': None},
+            {'mitglied_id': 1, 'abteilung_id': 9, 'von': '2020-01-01', 'bis': None},
+            {'mitglied_id': 2, 'abteilung_id': 9, 'von': '2020-01-01', 'bis': None},
+        ]
+        res = funktions_monats_restriktion(regel, {1, 2}, Q4, [], mitgliedschaften)
+        assert res[1] == {'incl': None, 'excl': {(2026, 11), (2026, 12)}}
+        assert res[2] == {'incl': None, 'excl': set()}
+
+    def test_bedingung_ohne_funktion_meint_die_mitgliedschaft(self):
+        regel = Beitragsregel(id=1, bedingung_funktionen=[None], bedingung_abteilung_ids=[5])
+        mitgliedschaften = [{'mitglied_id': 1, 'abteilung_id': 5, 'von': None, 'bis': None}]
+        res = funktions_monats_restriktion(regel, {1, 2}, Q4, [], mitgliedschaften)
+        assert res[1]['incl'] == set(Q4)
+        assert res[2]['incl'] == set()
+
 
 class TestVorschauMitFunktionen:
     """Integration: vorschau() mit zeitraumgenauen Funktions-/Ausnahme-Bedingungen (Fake-DB)."""

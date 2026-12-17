@@ -16,12 +16,15 @@ class Beitragsregel:
     gueltig_ab: str = ""
     gueltig_bis: Optional[str] = None
     bedingung_raw: Optional[str] = None
-    bedingung_funktionen: list[str] = field(default_factory=list)  # nur Mitglieder mit (mind.) einer dieser Funktionen
+    # Nur Mitglieder mit (mind.) einer dieser Funktionen. None als Eintrag = keine
+    # bestimmte Funktion, es zählt die Mitgliedschaft in der gepaarten Abteilung.
+    bedingung_funktionen: list[Optional[str]] = field(default_factory=list)
     # Index-gleich zu bedingung_funktionen: je Einschluss ein optionaler Abteilungs-Bezug
     # (None = vereinsweit). Erlaubt mehrere, je eigen begrenzte Einschlüsse pro Regel.
     bedingung_abteilung_ids: list[Optional[int]] = field(default_factory=list)
     bedingung_funktion_abteilung_id: Optional[int] = None  # DEPRECATED (vor v42): ein gemeinsamer Bezug; ersetzt durch bedingung_abteilung_ids
-    ausnahme_funktionen: list[str] = field(default_factory=list)   # Mitglieder mit (irgend)einer dieser Funktionen ausschließen
+    # Mitglieder mit (irgend)einer dieser Funktionen ausschließen; None wie bei der Bedingung.
+    ausnahme_funktionen: list[Optional[str]] = field(default_factory=list)
     # Index-gleich zu ausnahme_funktionen: je Ausnahme ein optionaler Abteilungs-Bezug
     # (None = vereinsweit). Erlaubt mehrere, je eigen begrenzte Ausnahmen pro Regel.
     ausnahme_abteilung_ids: list[Optional[int]] = field(default_factory=list)
