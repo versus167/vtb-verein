@@ -9,6 +9,7 @@ from app.models.permission import Permission
 from app.db.mannschaft_repository import Mannschaft
 from app.db.mitglied_mannschaft_repository import VALID_ROLLEN
 from ..core.deps import CurrentUser, DB
+from ..core.scope import require_abteilung
 from ..core.validation import zuordnungsbeginn_or_400
 
 router = APIRouter(tags=["mannschaften"])
@@ -87,25 +88,21 @@ def _validate_rolle(rolle: str):
         raise HTTPException(status_code=422, detail=f"Ungültige Rolle. Erlaubt: {VALID_ROLLEN}")
 
 
-# --- Scoped Zugriff für Kader-ÜL/Betreuer (#121) -----------------------------
-# Ohne globales mannschaften.read darf man den Bereich trotzdem sehen, wenn man
-# in einem Team ÜL/Betreuer ist – dann abteilungsweit lesen und den Kader der
-# eigenen Teams pflegen. Team anlegen/bearbeiten/löschen bleibt global.
+# --- Scoped Zugriff ----------------------------------------------------------
+# Zwei Quellen, die sich ergänzen:
+#   1. mannschaften.* aus einer abteilungsgebundenen Funktion (Abteilungsleiter)
+#      gilt nur für die Teams dieser Abteilung; vereinsweite Rechte für alle.
+#   2. Kader-ÜL/Betreuer (#121) sehen auch ohne das Recht die Teams ihrer
+#      Abteilung und pflegen den Kader der eigenen Teams.
+# Team anlegen/bearbeiten/löschen läuft ausschließlich über 1.
 
 def _read_scope_abteilungen(user, db):
-    """None = darf alle Mannschaften lesen (globales Recht); sonst die Menge der
-    Abteilungs-IDs, auf die der Kader-ÜL/Betreuer beschränkt ist."""
-    if user.has_permission(Permission.MANNSCHAFTEN_READ):
+    """None = darf alle Mannschaften lesen (vereinsweites Recht); sonst die Menge
+    der Abteilungs-IDs, aus Leserecht und Kader-Zugehörigkeit zusammen."""
+    erlaubt = user.allowed_abteilungen(Permission.MANNSCHAFTEN_READ)
+    if erlaubt is None:
         return None
-    return db.mannschaft_scope_abteilungen(user.id)
-
-
-def _kader_write_ids(user, db):
-    """None = darf jeden Kader pflegen (globales Schreibrecht); sonst die Menge der
-    Mannschafts-IDs, in denen der User selbst Kader-ÜL/Betreuer ist."""
-    if user.has_permission(Permission.MANNSCHAFTEN_WRITE):
-        return None
-    return db.mannschaft_kader_verwalten_ids(user.id)
+    return erlaubt | db.mannschaft_scope_abteilungen(user.id)
 
 
 def _require_read_team(user, db, m):
@@ -115,8 +112,13 @@ def _require_read_team(user, db, m):
 
 
 def _require_kader_write(user, db, mannschaft_id: int):
-    ids = _kader_write_ids(user, db)
-    if ids is not None and mannschaft_id not in ids:
+    """Kader pflegen: Schreibrecht für die Abteilung des Teams oder dort selbst
+    ÜL/Betreuer."""
+    erlaubt = user.allowed_abteilungen(Permission.MANNSCHAFTEN_WRITE)
+    if erlaubt is None or mannschaft_id in db.mannschaft_kader_verwalten_ids(user.id):
+        return
+    m = db.get_mannschaft(mannschaft_id) if erlaubt else None
+    if m is None or m.abteilung_id not in erlaubt:
         raise HTTPException(status_code=403, detail="Keine Berechtigung, diesen Kader zu bearbeiten")
 
 
@@ -161,15 +163,30 @@ def list_mannschaften(user: CurrentUser, db: DB, abteilung_id: Optional[int] = N
     scope = _read_scope_abteilungen(user, db)
     if scope is not None and not scope:
         raise HTTPException(status_code=403, detail="Keine Leseberechtigung für Mannschaften")
-    kader_ids = _kader_write_ids(user, db)
+    schreiben = user.allowed_abteilungen(Permission.MANNSCHAFTEN_WRITE)
+    loeschen = user.allowed_abteilungen(Permission.MANNSCHAFTEN_DELETE)
+    eigene_teams = set() if schreiben is None else db.mannschaft_kader_verwalten_ids(user.id)
     out = []
     for m in db.list_mannschaften(abteilung_id):
         if scope is not None and m.abteilung_id not in scope:
             continue
         d = asdict(m)
-        d['darf_kader_verwalten'] = kader_ids is None or m.id in kader_ids
+        # Je Team statt global: Die Oberfläche kennt nur „hat das Recht", nicht,
+        # für welche Abteilung es gilt.
+        d['darf_bearbeiten'] = schreiben is None or m.abteilung_id in schreiben
+        d['darf_loeschen'] = loeschen is None or m.abteilung_id in loeschen
+        d['darf_kader_verwalten'] = d['darf_bearbeiten'] or m.id in eigene_teams
         out.append(d)
     return out
+
+
+@router.get("/mannschaften/abteilungen")
+def list_schreibbare_abteilungen(user: CurrentUser, db: DB):
+    """Abteilungen, in denen der User Teams anlegen darf – Auswahl im Formular."""
+    _require_write(user)
+    erlaubt = user.allowed_abteilungen(Permission.MANNSCHAFTEN_WRITE)
+    return [{'id': a.id, 'name': a.name} for a in db.list_abteilungen()
+            if erlaubt is None or a.id in erlaubt]
 
 
 def _require_aktive_abteilung(db, abteilung_id: int):
@@ -187,6 +204,7 @@ def create_mannschaft(data: MannschaftCreate, user: CurrentUser, db: DB):
     _require_write(user)
     if not data.name.strip():
         raise HTTPException(status_code=422, detail="Name ist erforderlich")
+    require_abteilung(user, data.abteilung_id, Permission.MANNSCHAFTEN_WRITE)
     _require_aktive_abteilung(db, data.abteilung_id)
     m = Mannschaft(abteilung_id=data.abteilung_id, name=data.name.strip(),
                    saison=data.saison, beschreibung=data.beschreibung,
@@ -203,7 +221,10 @@ def update_mannschaft(mannschaft_id: int, data: MannschaftUpdate, user: CurrentU
     m = db.get_mannschaft(mannschaft_id)
     if m is None:
         raise HTTPException(status_code=404, detail="Mannschaft nicht gefunden")
+    require_abteilung(user, m.abteilung_id, Permission.MANNSCHAFTEN_WRITE)
     if data.abteilung_id != m.abteilung_id:
+        # Auch das Ziel prüfen: kein Team in eine fremde Abteilung schieben.
+        require_abteilung(user, data.abteilung_id, Permission.MANNSCHAFTEN_WRITE)
         _require_aktive_abteilung(db, data.abteilung_id)
     m.abteilung_id = data.abteilung_id
     m.name = data.name.strip()
@@ -221,8 +242,10 @@ def update_mannschaft(mannschaft_id: int, data: MannschaftUpdate, user: CurrentU
 @router.delete("/mannschaften/{mannschaft_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_mannschaft(mannschaft_id: int, user: CurrentUser, db: DB):
     _require_delete(user)
-    if db.get_mannschaft(mannschaft_id) is None:
+    m = db.get_mannschaft(mannschaft_id)
+    if m is None:
         raise HTTPException(status_code=404, detail="Mannschaft nicht gefunden")
+    require_abteilung(user, m.abteilung_id, Permission.MANNSCHAFTEN_DELETE)
     if db.mannschaft_has_active_mitglieder(mannschaft_id):
         raise HTTPException(status_code=400, detail="Mannschaft hat noch Kader-Mitglieder – bitte zuerst entfernen")
     db.mark_mannschaft_deleted(mannschaft_id, deleted_by=user.username)
@@ -367,4 +390,6 @@ def remove_kader(mannschaft_id: int, zuordnung_id: int, user: CurrentUser, db: D
 @router.get("/mitglieder/{mitglied_id}/mannschaften")
 def list_fuer_mitglied(mitglied_id: int, user: CurrentUser, db: DB):
     _require_read(user)
-    return [asdict(z) for z in db.list_mitglied_mannschaften(mitglied_id)]
+    scope = _read_scope_abteilungen(user, db)
+    return [asdict(z) for z in db.list_mitglied_mannschaften(mitglied_id)
+            if scope is None or z.abteilung_id in scope]

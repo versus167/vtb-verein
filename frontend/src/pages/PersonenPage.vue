@@ -27,7 +27,7 @@
         <template #prepend><q-icon name="search" /></template>
       </q-input>
       <q-checkbox v-model="zeigeAusgetretene" label="Ausgetretene anzeigen" dense />
-      <q-checkbox v-model="nurOhneLastschrift" label="Nur ohne Lastschrift" dense>
+      <q-checkbox v-if="bankdatenSichtbar" v-model="nurOhneLastschrift" label="Nur ohne Lastschrift" dense>
         <q-tooltip>Vereinsmitglieder, bei denen der SEPA-Einzug nicht greift –
           kein Einzugs-Haken oder keine/ungültige IBAN. Gastspieler bleiben außen vor.</q-tooltip>
       </q-checkbox>
@@ -839,13 +839,19 @@ function lizenzInfo(m) {
   return { color: 'positive', label: 'gültig' }
 }
 
+// Der Lastschrift-Filter braucht die IBAN; wer sie bei niemandem sehen darf,
+// bekommt ihn nicht angeboten.
+const bankdatenSichtbar = computed(() =>
+  personen.value.some(p => p.mitglied?.bankdaten_sichtbar))
+
 // „Lastschrift aktiv" = Einzugs-Haken (zahlungsart 'lastschrift') UND gültige IBAN –
 // dieselben Bedingungen, an denen der SEPA-Einzug einen Posten ausschließt
 // (sepa_service.py::_ausschluss). Mandatsreferenz und -datum leitet der Einzug aus
 // Mitgliedsnummer bzw. Eintrittsdatum ab und fehlen deshalb praktisch nie; sie bleiben
 // hier außen vor. Rückgabe: Grund als Text – null = Lastschrift aktiv.
 function lastschriftMangel(m) {
-  if (!m) return null
+  // Ohne Bankdaten-Recht ist die IBAN immer leer – dann ist keine Aussage möglich.
+  if (!m || !m.bankdaten_sichtbar) return null
   const gruende = []
   if (m.zahlungsart !== 'lastschrift') gruende.push('kein Einzugs-Haken')
   const iban = normalizeIban(m.iban)
@@ -1654,14 +1660,21 @@ async function openHistoryDialog(row) {
       }
     })
 
-    const mitgliedEvents = data.mitglied.map((h, i) => ({
-      _typ: 'mitglied', _zeit: h.updated_at, _by: h.updated_by,
-      _color: h.deleted_at ? 'negative' : h.version === 1 ? 'teal' : 'primary',
-      _icon: h.deleted_at ? 'person_off' : h.version === 1 ? 'badge' : 'edit',
-      _label: h.deleted_at ? 'Mitglied-Datensatz gelöscht' : h.version === 1 ? 'Mitglied angelegt' : 'Vereinsdaten geändert',
-      _diffs: diffEntries(data.mitglied[i - 1], h, MITGLIED_DIFF_FIELDS),
-      _full: h.version === 1 ? { Vorname: h.vorname, Nachname: h.nachname, Status: h.status } : null,
-    }))
+    const mitgliedEvents = data.mitglied.map((h, i) => {
+      const diffs = diffEntries(data.mitglied[i - 1], h, MITGLIED_DIFF_FIELDS)
+      // Ohne Bankdaten-Recht nur der Hinweis, dass sich etwas geändert hat.
+      if (h.bankdaten_geaendert && !h.bankdaten_sichtbar) {
+        diffs.push({ feld: 'Bankverbindung', alt: null, neu: 'geändert' })
+      }
+      return {
+        _typ: 'mitglied', _zeit: h.updated_at, _by: h.updated_by,
+        _color: h.deleted_at ? 'negative' : h.version === 1 ? 'teal' : 'primary',
+        _icon: h.deleted_at ? 'person_off' : h.version === 1 ? 'badge' : 'edit',
+        _label: h.deleted_at ? 'Mitglied-Datensatz gelöscht' : h.version === 1 ? 'Mitglied angelegt' : 'Vereinsdaten geändert',
+        _diffs: diffs,
+        _full: h.version === 1 ? { Vorname: h.vorname, Nachname: h.nachname, Status: h.status } : null,
+      }
+    })
 
     // Abteilungs-Zuordnungen gruppiert nach id
     const abteilungById = {}

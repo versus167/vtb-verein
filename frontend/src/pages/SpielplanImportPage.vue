@@ -671,7 +671,8 @@ async function ladeMannschaften() {
   mannschaftenLaden.value = true
   try {
     const { data } = await api.get('/api/mannschaften')
-    mannschaften.value = data
+    // Nur Teams, die auch gespeichert werden dürfen (Recht gilt ggf. je Abteilung).
+    mannschaften.value = data.filter((m) => m.darf_bearbeiten)
     if (abteilungFilter.value == null) abteilungFilter.value = vorgabeAbteilung()
     return true
   } catch {

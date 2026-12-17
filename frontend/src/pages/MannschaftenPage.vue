@@ -48,9 +48,9 @@
             <q-item-section side>
               <div class="row items-center q-gutter-xs no-wrap">
                 <q-chip dense size="sm" color="cyan-8" text-color="white" icon="groups">{{ m.mitglieder_count }}</q-chip>
-                <q-btn v-if="auth.hasPermission('mannschaften.write')" flat dense round icon="edit"
+                <q-btn v-if="m.darf_bearbeiten" flat dense round icon="edit"
                   color="primary" size="sm" @click.stop="openEdit(m)"><q-tooltip>Bearbeiten</q-tooltip></q-btn>
-                <q-btn v-if="auth.hasPermission('mannschaften.delete')" flat dense round icon="delete"
+                <q-btn v-if="m.darf_loeschen" flat dense round icon="delete"
                   color="negative" size="sm" @click.stop="confirmDelete(m)"><q-tooltip>Löschen</q-tooltip></q-btn>
               </div>
             </q-item-section>
@@ -114,7 +114,7 @@
       <q-card :style="$q.screen.lt.sm ? 'width:100%;border-radius:16px 16px 0 0' : 'min-width:420px'">
         <q-card-section class="text-h6">{{ form.id ? 'Mannschaft bearbeiten' : 'Neue Mannschaft' }}</q-card-section>
         <q-card-section class="q-gutter-sm q-pt-none">
-          <q-select v-model="form.abteilung_id" :options="abteilungen" option-value="id" option-label="name"
+          <q-select v-model="form.abteilung_id" :options="schreibAbteilungen" option-value="id" option-label="name"
             emit-value map-options label="Abteilung *" outlined dense />
           <q-input v-model="form.name" label="Name *" outlined dense />
           <q-input v-model="form.saison" label="Saison (z.B. 2026/27)" outlined dense />
@@ -218,7 +218,8 @@ const $q = useQuasar()
 const auth = useAuthStore()
 
 const mannschaften = ref([])
-const abteilungen = ref([])
+// Abteilungen, in denen Teams angelegt/bearbeitet werden dürfen (Formular-Auswahl).
+const schreibAbteilungen = ref([])
 
 // ── Filter & Gruppierung ───────────────────────────────────
 const filterAbteilung = ref(null)
@@ -230,8 +231,16 @@ const dfbnetHint = computed(() => vereinName.value
   ? `Exakt wie im Spielplan, z. B. „${vereinName.value} 2“`
   : 'Exakt wie im Spielplan geschrieben')
 
-const abteilungFilterOptions = computed(() =>
-  abteilungen.value.map(a => ({ label: a.name, value: a.id })))
+// Aus den sichtbaren Teams abgeleitet: So bietet der Filter keine Abteilung an,
+// zu der es hier nichts zu sehen gibt – und braucht kein abteilungen.read (#124).
+const abteilungFilterOptions = computed(() => {
+  const namen = new Map()
+  for (const m of mannschaften.value) {
+    if (m.abteilung_id != null) namen.set(m.abteilung_id, m.abteilung_name)
+  }
+  return [...namen].map(([value, label]) => ({ value, label }))
+    .sort((a, b) => (a.label ?? '').localeCompare(b.label ?? ''))
+})
 
 const gefilterte = computed(() => {
   let list = mannschaften.value
@@ -271,18 +280,16 @@ async function load() {
   try {
     const [msRes, abRes] = await Promise.allSettled([
       api.get('/api/mannschaften'),
-      api.get('/api/abteilungen/'),
+      auth.hasPermission('mannschaften.write')
+        ? api.get('/api/mannschaften/abteilungen') : Promise.resolve({ data: [] }),
     ])
     if (msRes.status === 'fulfilled') {
       mannschaften.value = msRes.value.data
     } else {
       $q.notify({ type: 'negative', message: 'Fehler beim Laden' })
     }
-    // Abteilungsliste ist optional (nur Filter + Anlege-/Bearbeiten-Dialog):
-    // Kader-ÜL/Betreuer ohne abteilungen.read bekommen hier 403 — die Teams
-    // werden trotzdem aus mannschaften.abteilung_name gruppiert und angezeigt,
-    // statt dass der 403 die ganze Seite leert (#124).
-    abteilungen.value = abRes.status === 'fulfilled' ? abRes.value.data : []
+    // Nur fürs Formular – ein Fehler hier darf die Teamliste nicht leeren (#124).
+    schreibAbteilungen.value = abRes.status === 'fulfilled' ? abRes.value.data : []
   } finally {
     loading.value = false
   }
@@ -298,7 +305,9 @@ const form = ref({ id: null, abteilung_id: null, name: '', saison: '', beschreib
                    dfbnet_name: '', dfbnet_mannschaftsart: '', dfbnet_aliasse: [], version: null })
 
 function openCreate() {
-  form.value = { id: null, abteilung_id: null, name: '', saison: '', beschreibung: '',
+  // Wer nur eine Abteilung pflegt, muss sie nicht erst auswählen.
+  const nurEine = schreibAbteilungen.value.length === 1 ? schreibAbteilungen.value[0].id : null
+  form.value = { id: null, abteilung_id: nurEine, name: '', saison: '', beschreibung: '',
                  dfbnet_name: '', dfbnet_mannschaftsart: '', dfbnet_aliasse: [], version: null }
   formError.value = ''
   formOpen.value = true

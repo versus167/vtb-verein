@@ -8,7 +8,10 @@ from app.models.mitglied import validate_status
 from app.services.beitrags_service import betroffene_zeitraeume
 from app.models.permission import Permission
 from ..core.deps import CurrentUser, DB
-from ..core.scope import require_abteilung, require_mitglied, visible_mitglied_ids
+from ..core.scope import (
+    bankdaten_filtern, bankdaten_mitglied_ids, darf_bankdaten,
+    require_abteilung, require_mitglied, visible_mitglied_ids,
+)
 from ..core.validation import iban_or_422
 
 router = APIRouter(prefix="/mitglieder", tags=["mitglieder"])
@@ -106,7 +109,9 @@ def list_mitglieder(user: CurrentUser, db: DB):
     visible = visible_mitglied_ids(user, db)  # Abteilungs-Scope (Stufe E)
     if visible is not None:
         mitglieder = [m for m in mitglieder if m.id in visible]
-    return [asdict(m) for m in mitglieder]
+    bank_ids = bankdaten_mitglied_ids(user, db)
+    return [bankdaten_filtern(asdict(m), bank_ids is None or m.id in bank_ids)
+            for m in mitglieder]
 
 
 @router.get("/{mitglied_id}")
@@ -116,7 +121,7 @@ def get_mitglied(mitglied_id: int, user: CurrentUser, db: DB):
     m = db.get_mitglied(mitglied_id)
     if m is None:
         raise HTTPException(status_code=404, detail="Mitglied nicht gefunden")
-    return asdict(m)
+    return bankdaten_filtern(asdict(m), darf_bankdaten(user, db, mitglied_id))
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED)

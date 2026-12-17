@@ -119,7 +119,7 @@
                 <q-input v-model="form.land" label="Land" outlined dense :readonly="!canWrite" />
               </div>
             </q-expansion-item>
-            <q-expansion-item v-if="!istGast" label="Zahlung / SEPA" dense icon="payments">
+            <q-expansion-item v-if="!istGast && bankdatenSichtbar" label="Zahlung / SEPA" dense icon="payments">
               <div class="q-gutter-sm q-pt-sm">
                 <q-input v-model="form.iban" label="IBAN" outlined dense :readonly="!canWrite" :rules="[ibanRule]" />
                 <q-input v-model="form.bic" label="BIC" outlined dense :readonly="!canWrite" />
@@ -298,8 +298,8 @@
                   </q-item-section>
                   <q-item-section side>
                     <div class="q-gutter-xs">
-                      <q-btn v-if="canWrite" flat dense round icon="edit" color="primary" size="sm" @click="openTeamForm(t)" />
-                      <q-btn v-if="canDelete" flat dense round icon="delete" color="negative" size="sm" @click="removeTeam(t)" />
+                      <q-btn v-if="canWrite && darfKader(t)" flat dense round icon="edit" color="primary" size="sm" @click="openTeamForm(t)" />
+                      <q-btn v-if="canDelete && darfKader(t)" flat dense round icon="delete" color="negative" size="sm" @click="removeTeam(t)" />
                     </div>
                   </q-item-section>
                 </q-item>
@@ -714,6 +714,9 @@ const alterImFormular = computed(() => alterAus(form.value.geburtsdatum))
 
 const canWrite = computed(() => auth.hasPermission('personen.write'))
 const canDelete = computed(() => auth.hasPermission('personen.delete'))
+// Ohne Bankdaten-Recht liefert das Backend leere Felder; sie als „nicht hinterlegt"
+// anzuzeigen wäre falsch, deshalb entfällt der Abschnitt ganz.
+const bankdatenSichtbar = computed(() => form.value.bankdaten_sichtbar !== false)
 const canSeeTeams = computed(() => auth.hasPermission('mannschaften.read'))
 const canSeeFinanzen = computed(() => auth.hasPermission('beitraege.read') || auth.hasPermission('gebuehren.read'))
 
@@ -1013,6 +1016,10 @@ function kontaktIcon(t) { return { email: 'mail', telefon: 'call', mobil: 'smart
 const mitgliedTeams = ref([])
 const alleMannschaften = ref([])
 const alleMannschaftenAll = ref([])
+// Sichtbare Teams ohne Pflegerecht. Bewusst die Negativliste: Zuordnungen zu
+// inzwischen gelöschten Teams stehen in keiner Liste und bleiben bearbeitbar.
+const fremdeTeamIds = ref(new Set())
+const darfKader = (t) => !fremdeTeamIds.value.has(t.mannschaft_id)
 const teamFormOpen = ref(false)
 const teamSaving = ref(false)
 const editingTeamId = ref(null)
@@ -1339,8 +1346,11 @@ async function loadTeams() {
       api.get('/api/mannschaften'),
     ])
     mitgliedTeams.value = teams
-    alleMannschaftenAll.value = alle
-    alleMannschaften.value = alle
+    // Auswahl nur mit Teams, deren Kader man pflegen darf (Recht gilt ggf. je Abteilung).
+    const pflegbar = alle.filter(m => m.darf_kader_verwalten)
+    alleMannschaftenAll.value = pflegbar
+    alleMannschaften.value = pflegbar
+    fremdeTeamIds.value = new Set(alle.filter(m => !m.darf_kader_verwalten).map(m => m.id))
   } catch (e) {
     $q.notify({ type: 'negative', message: e.response?.data?.detail || 'Fehler beim Laden der Mannschaften' })
   }
