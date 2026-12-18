@@ -3,9 +3,9 @@ import { configure } from 'quasar/wrappers'
 
 export default configure(function (/* ctx */) {
   return {
-    boot: ['pinia', 'axios', 'auth', 'theme', 'notify', 'zurueck'],
+    boot: ['pinia', 'axios', 'auth', 'theme', 'saison', 'notify', 'zurueck'],
 
-    css: ['app.scss'],
+    css: ['app.scss', 'saison.scss'],
 
     extras: [
       'roboto-font',

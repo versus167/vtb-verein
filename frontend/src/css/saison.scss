@@ -1,0 +1,136 @@
+// ── Saison-Deko (#223): Weihnachten, Silvester, Neujahr ────────────────────
+//
+// Die Klasse `vtb-saison--<name>` hängt am q-layout (MainLayout.vue), wann
+// welche Saison gilt steht in useSaison.js. Schnee/Funken zeichnet
+// SaisonHimmel.vue auf ein <canvas>; hier stehen nur Leiste, Gruß und Mütze.
+//
+// Ausnahme von der Farbregel „nur VTB-Blau": Tannengrün, Mitternachtsblau und
+// das Festgold sind bewusst Saisonfarben (Vorgabe aus dem Ticket), keine
+// Markenfarben — sie gelten nur in ihrem Zeitraum und in allen drei Themes
+// gleich, weil die Kopfleiste ohnehin in allen Themes dunkel ist.
+
+$saison-tanne: #1a3526;
+$saison-tanne-hell: #1f3d2d;
+$saison-tanne-tief: #16301f;
+$saison-mitternacht: #121d33;
+$saison-gold: #ffcc3d;
+
+// Hintergrundmuster als SVG-Kachel: feine weiße Pünktchen und goldene
+// Sternchen (Weihnachten) bzw. nur Goldpünktchen (Silvester).
+$saison-sterne: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='50'%3E%3Cg fill='%23fff'%3E%3Ccircle cx='14' cy='8' r='0.7' opacity='0.75'/%3E%3Ccircle cx='52' cy='33' r='0.6' opacity='0.5'/%3E%3Ccircle cx='91' cy='15' r='0.8' opacity='0.65'/%3E%3Ccircle cx='127' cy='41' r='0.55' opacity='0.45'/%3E%3Ccircle cx='168' cy='9' r='0.7' opacity='0.6'/%3E%3Ccircle cx='73' cy='46' r='0.5' opacity='0.4'/%3E%3Ccircle cx='186' cy='29' r='0.6' opacity='0.5'/%3E%3Ccircle cx='34' cy='24' r='0.45' opacity='0.4'/%3E%3Ccircle cx='146' cy='22' r='0.5' opacity='0.45'/%3E%3C/g%3E%3Cg fill='%23FFCC3D'%3E%3Cpath d='M29 14.4 29.728 16.272 31.6 17 29.728 17.728 29 19.6 28.272 17.728 26.4 17 28.272 16.272z' opacity='0.85'/%3E%3Cpath d='M113 28.8 113.616 30.384 115.2 31 113.616 31.616 113 33.2 112.384 31.616 110.8 31 112.384 30.384z' opacity='0.75'/%3E%3Cpath d='M181 42.1 181.532 43.468 182.9 44 181.532 44.532 181 45.9 180.468 44.532 179.1 44 180.468 43.468z' opacity='0.7'/%3E%3Ccircle cx='158' cy='36' r='0.6' opacity='0.7'/%3E%3Ccircle cx='6' cy='41' r='0.6' opacity='0.6'/%3E%3Ccircle cx='99' cy='4' r='0.5' opacity='0.6'/%3E%3Ccircle cx='62' cy='12' r='0.45' opacity='0.6'/%3E%3C/g%3E%3C/svg%3E");
+$saison-goldpunkte: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='50'%3E%3Cg fill='%23FFCC3D'%3E%3Ccircle cx='9' cy='12' r='0.6' opacity='0.7'/%3E%3Ccircle cx='37' cy='38' r='0.8' opacity='0.8'/%3E%3Ccircle cx='58' cy='7' r='0.5' opacity='0.5'/%3E%3Ccircle cx='81' cy='27' r='0.7' opacity='0.75'/%3E%3Ccircle cx='104' cy='45' r='0.5' opacity='0.5'/%3E%3Ccircle cx='122' cy='14' r='0.8' opacity='0.85'/%3E%3Ccircle cx='141' cy='33' r='0.55' opacity='0.6'/%3E%3Ccircle cx='23' cy='25' r='0.4' opacity='0.45'/%3E%3Ccircle cx='153' cy='5' r='0.45' opacity='0.5'/%3E%3Ccircle cx='70' cy='44' r='0.4' opacity='0.4'/%3E%3Cpath d='M97 9.2 97.504 10.496 98.8 11 97.504 11.504 97 12.8 96.496 11.504 95.2 11 96.496 10.496z' opacity='0.7'/%3E%3C/g%3E%3C/svg%3E");
+
+// Spezifität bewusst über den Theme-Regeln (z. B. `body.body--dark .q-header`),
+// damit die Saisonleiste in allen drei Themes gleich aussieht.
+.q-layout.vtb-saison--weihnachten {
+  .q-header {
+    background-color: $saison-tanne;
+    background-image: $saison-sterne, linear-gradient(90deg, $saison-tanne-hell, $saison-tanne-tief);
+  }
+  // Das Wappenfeld oben im Menü setzt die Kopfleiste fort — also auch grün.
+  .q-drawer .vtb-drawer-home,
+  .q-drawer .vtb-drawer-home.vtb-nav-active {
+    background-color: $saison-tanne;
+    background-image: $saison-sterne, linear-gradient(90deg, $saison-tanne-hell, $saison-tanne-hell);
+  }
+}
+
+.q-layout.vtb-saison--silvester {
+  .q-header {
+    background-color: $saison-mitternacht;
+    background-image: $saison-goldpunkte;
+  }
+  .q-drawer .vtb-drawer-home,
+  .q-drawer .vtb-drawer-home.vtb-nav-active {
+    background-color: $saison-mitternacht;
+    background-image: $saison-goldpunkte;
+  }
+}
+
+// Schnee/Funken in der Kopfleiste: hinter Titel und Knöpfen, damit nichts
+// darauf „liegen" bleibt oder Knöpfe verdeckt. Die Leiste wird nicht höher —
+// das Canvas liegt absolut darin.
+.vtb-saison-kopf-himmel {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+}
+.q-layout[class*='vtb-saison--'] .q-header > .q-toolbar {
+  position: relative;
+  z-index: 1;
+}
+
+// Gruß in Gold mit kleinem Symbol. Darf auf dem Handy umbrechen (zwei Zeilen
+// passen in die 50px-Leiste), unter 360px Breite fällt er ganz weg.
+.vtb-saison-gruss {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0 8px;
+  color: $saison-gold;
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 1.15;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+
+  .q-icon {
+    flex: none;
+  }
+
+  @media (max-width: 599.98px) {
+    font-size: 13px;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    margin: 0 4px;
+
+    .q-icon {
+      display: none;
+    }
+  }
+  @media (max-width: 359.98px) {
+    display: none;
+  }
+}
+
+// Weihnachtsmütze schräg auf dem Wappen im Menü.
+.vtb-drawer-home__wappen {
+  position: relative;
+  display: inline-block;
+  line-height: 0;
+}
+.vtb-saison-muetze {
+  position: absolute;
+  width: 24px;
+  height: 21px;
+  top: -11px;
+  left: 10px;
+  transform: rotate(18deg);
+  transform-origin: 30% 90%;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
+}
+
+// Schnee/Funken auf der Startseite: volle Breite, oberes Drittel des
+// Bildschirms, nach unten sanft auslaufend. Unter Kopfleiste und Menü.
+.vtb-saison-seiten-himmel {
+  position: fixed;
+  top: 52px; // 50px Kopfleiste + 2px Gelbstreifen
+  left: 0;
+  right: 0;
+  width: 100%;
+  height: 33vh;
+  z-index: 1;
+  -webkit-mask-image: linear-gradient(to bottom, #000 45%, transparent);
+  mask-image: linear-gradient(to bottom, #000 45%, transparent);
+}

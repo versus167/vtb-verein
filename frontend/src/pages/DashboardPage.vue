@@ -1,5 +1,13 @@
 <template>
   <q-page padding>
+    <!-- Saison-Deko (#223): Schnee bzw. Goldfunken im oberen Bildschirmdrittel -->
+    <SaisonHimmel
+      v-if="saisonInfo"
+      class="vtb-saison-seiten-himmel"
+      :art="saisonInfo.partikel"
+      :feuerwerk="saisonInfo.feuerwerk"
+      :grund="saisonGrund"
+    />
     <div class="text-h6 q-mb-lg dashboard-gruss">Willkommen, {{ auth.user?.display_name || auth.user?.username }}!</div>
 
     <!-- Nächste Termine (die nächsten Termine der eigenen Teams als Cards) -->
@@ -114,7 +122,16 @@ import { api } from 'src/boot/axios'
 import SettingsTile from 'src/components/SettingsTile.vue'
 import TerminCard from 'components/TerminCard.vue'
 import TerminFormDialog from 'components/TerminFormDialog.vue'
+import SaisonHimmel from 'src/components/SaisonHimmel.vue'
+import { saisonInfo } from 'src/composables/useSaison'
+import { aktivesTheme } from 'src/composables/useTheme'
 import { useTerminAktionen } from 'src/composables/useTermine'
+
+// Untergrund für die Partikelfarbe: auf Weiß (Theme „Hell") schneit es
+// eisblau, auf dem VTB-Gelb funkelt es weiß statt golden.
+const saisonGrund = computed(
+  () => ({ hell: 'hell', vtb: 'gelb', dunkel: 'dunkel' })[aktivesTheme.value] || 'dunkel',
+)
 
 const auth = useAuthStore()
 const router = useRouter()
