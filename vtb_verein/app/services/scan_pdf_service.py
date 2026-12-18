@@ -29,6 +29,13 @@ LANGE_KANTE_MM = 297.0
 MAX_SEITEN = 20
 MAX_SEITE_BYTES = 12 * 1024 * 1024
 
+# Pixelgrenze je Seite, geprüft am Bildkopf. Die Byte-Grenze darüber reicht
+# nicht: ReportLab dekodiert jede Seite für seinen Bild-Hash vollständig, und ein
+# 1-MB-JPEG mit 80 Mio. Pixeln brauchte dabei rund 800 MB – mehr als der
+# Container hat. Der Scanner liefert höchstens 2400 px lange Kante, also
+# höchstens 2400 × 2400 = 5,8 MPx; 12 MPx lassen gut das Doppelte an Reserve.
+MAX_SEITE_PIXEL = 12_000_000
+
 # Pillow-Formatnamen (``Image.format``), nicht MIME-Typen.
 #
 # Warum genau diese zwei — und warum kein HEIC, obwohl iPhones so fotografieren:
@@ -81,10 +88,12 @@ class ScanPdfService:
 
     def __init__(self, lange_kante_mm: float = LANGE_KANTE_MM,
                  max_seiten: int = MAX_SEITEN,
-                 max_seite_bytes: int = MAX_SEITE_BYTES) -> None:
+                 max_seite_bytes: int = MAX_SEITE_BYTES,
+                 max_seite_pixel: int = MAX_SEITE_PIXEL) -> None:
         self._lange_kante_mm = lange_kante_mm
         self._max_seiten = max_seiten
         self._max_seite_bytes = max_seite_bytes
+        self._max_seite_pixel = max_seite_pixel
 
     @property
     def max_seiten(self) -> int:
@@ -171,6 +180,11 @@ class ScanPdfService:
                     raise ScanFehlerError(
                         f"Seite {nr} ist {bild_format or 'unbekannt'}, "
                         f"erwartet wird {erlaubt}.")
+
+                if breite_px * hoehe_px > self._max_seite_pixel:
+                    raise ScanFehlerError(
+                        f"Seite {nr} ist mit {breite_px} × {hoehe_px} Pixeln zu groß "
+                        f"(höchstens {self._max_seite_pixel / 1_000_000:.0f} Megapixel).")
 
                 seite = self.seitenmass_pt(breite_px, hoehe_px)
                 c.setPageSize(seite)

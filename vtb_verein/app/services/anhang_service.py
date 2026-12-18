@@ -10,6 +10,7 @@ Env-Vars (read by caller, passed into __init__):
 """
 import io
 import logging
+import math
 import os
 from pathlib import Path
 
@@ -54,9 +55,50 @@ class DateiZuGrossError(Exception):
     pass
 
 
+# Obergrenze für die Pixelzahl eines hochgeladenen Bildes. Die Byte-Grenze
+# (VTB_MAX_UPLOAD_MB) schützt hier nicht: Ein JPEG mit 10000 × 8000 einfarbigen
+# Pixeln wiegt gut 1 MB, dekodiert aber 240 MB – samt Kopien für Drehung,
+# Farbraum und PDF-Hash lief ein einziger Upload in das Speicherlimit des
+# Containers (512 MB), und der OOM-Killer beendete die App für alle. Pillows
+# eigener Bombenschutz greift erst ab 179 Mio. Pixeln.
+#
+# 50 MPx lassen echte Handyfotos durch, auch den 48-MP-Modus aktueller
+# Telefone; das ist die Größenordnung, die ein Beleg-Foto nie überschreitet.
+MAX_BILD_PIXEL = 50_000_000
+
+
+class BildZuGrossError(DateiZuGrossError):
+    """Das Bild hat zu viele Pixel – unabhängig davon, wie klein die Datei ist.
+
+    Unterklasse von :class:`DateiZuGrossError`, damit jeder Upload-Endpunkt, der
+    zu große Dateien schon mit 422 beantwortet, auch diesen Fall abdeckt.
+    """
+
+
+def oeffne_bild(inhalt: bytes, max_pixel: int = MAX_BILD_PIXEL):
+    """Bild öffnen und die Pixelzahl prüfen, *bevor* irgendetwas dekodiert wird.
+
+    ``Image.open`` liest nur den Dateikopf; erst ``load()``, ``convert()``,
+    ``resize()`` & Co. dekodieren. Die Prüfung hier kostet also nichts, und alles
+    danach arbeitet mit einem Bild, dessen Speicherbedarf feststeht.
+    """
+    from PIL import Image
+
+    bild = Image.open(io.BytesIO(inhalt))
+    breite, hoehe = bild.size
+    if breite * hoehe > max_pixel:
+        bild.close()
+        raise BildZuGrossError(
+            f"Das Bild ist mit {breite} × {hoehe} Pixeln zu groß "
+            f"(höchstens {max_pixel / 1_000_000:.0f} Megapixel).")
+    return bild
+
+
 class AnhangService:
 
-    def __init__(self, upload_path: str, max_mb: int | None = None):
+    def __init__(self, upload_path: str, max_mb: int | None = None,
+                 max_bild_pixel: int = MAX_BILD_PIXEL):
+        self._max_bild_pixel = max_bild_pixel
         max_mb = max_upload_mb() if max_mb is None else max_mb
         self._upload_path = Path(upload_path)
         self._max_bytes = max_mb * 1024 * 1024
@@ -132,6 +174,40 @@ class AnhangService:
             return None
         return pfad.read_bytes()
 
+    def _verkleinert_dekodieren(self, inhalt: bytes, max_dimension: int):
+        """Bild als RGB, EXIF-gedreht, lange Kante höchstens ``max_dimension``.
+
+        Drei Vorkehrungen gegen Bilder, die klein wiegen und riesig dekodieren:
+
+        * die Pixelgrenze (:func:`oeffne_bild`) vor jedem Dekodieren,
+        * **erst verkleinern, dann drehen und umfärben**: ``thumbnail`` arbeitet an
+          Ort und Stelle, Drehung und RGB-Wandlung legen danach nur noch Kopien
+          des kleinen Bildes an. In der umgekehrten Reihenfolge entstanden drei
+          volle Kopien – ein 49-MPx-PNG brauchte so über 600 MB,
+        * bei JPEG ``draft()`` auf die Zielgröße: Der Decoder liefert gleich 1/2,
+          1/4 oder 1/8 der Größe, statt alles auszupacken und danach wegzuwerfen –
+          ein 48-MP-Foto braucht so 90 statt über 400 MB. ``draft`` wählt nie
+          kleiner als angefragt, LANCZOS bekommt also immer genug Pixel. Das
+          ``draft`` in ``thumbnail`` selbst hilft hier wenig: Es lässt Faktor 2
+          Reserve und dekodierte dasselbe Foto mit über 300 MB.
+
+        Die EXIF-Ausrichtung bleibt beim Verkleinern am Bild hängen; gedreht wird
+        danach. Die lange Kante bleibt dabei die lange Kante, ``max_dimension``
+        gilt also auch für das gedrehte Bild.
+        """
+        from PIL import Image, ImageOps
+
+        img = oeffne_bild(inhalt, self._max_bild_pixel)
+        ratio = max_dimension / max(img.width, img.height)
+        if ratio < 1.0 and img.format == 'JPEG':
+            img.draft('RGB', (math.ceil(img.width * ratio), math.ceil(img.height * ratio)))
+        if img.mode in ('P', '1'):
+            # Palette/1-Bit skaliert Pillow nur mit NEAREST – vorher wandeln,
+            # sonst würde die Verkleinerung pixelig.
+            img = img.convert('RGB')
+        img.thumbnail((max_dimension, max_dimension), Image.LANCZOS)
+        return ImageOps.exif_transpose(img).convert('RGB')
+
     def bild_zu_pdf(self, inhalt: bytes, max_dimension: int = 1800) -> bytes:
         """Konvertiert ein Bild zu einem komprimierten A4-PDF.
 
@@ -142,19 +218,11 @@ class AnhangService:
         per ``bild_zu_jpeg`` direkt als JPEG gespeichert (kleiner, mobil-vorschaubar).
         Bewusst als Fallback beibehalten, falls wieder auf PDF-Belege umgestellt wird.
         """
-        from PIL import Image, ImageOps
         from reportlab.pdfgen import canvas
         from reportlab.lib.pagesizes import A4
         from reportlab.lib.utils import ImageReader
 
-        img = ImageOps.exif_transpose(Image.open(io.BytesIO(inhalt))).convert('RGB')
-
-        ratio = min(1.0, max_dimension / max(img.width, img.height))
-        if ratio < 1.0:
-            img = img.resize(
-                (int(img.width * ratio), int(img.height * ratio)),
-                Image.LANCZOS,
-            )
+        img = self._verkleinert_dekodieren(inhalt, max_dimension)
 
         jpeg_buf = io.BytesIO()
         img.save(jpeg_buf, format='JPEG', quality=80, optimize=True)
@@ -191,16 +259,7 @@ class AnhangService:
         Das Bild wird EXIF-rotationskorrekt auf max_dimension Pixel an der
         längsten Seite verkleinert und als JPEG (optimize=True) gespeichert.
         """
-        from PIL import Image, ImageOps
-
-        img = ImageOps.exif_transpose(Image.open(io.BytesIO(inhalt))).convert('RGB')
-
-        ratio = min(1.0, max_dimension / max(img.width, img.height))
-        if ratio < 1.0:
-            img = img.resize(
-                (int(img.width * ratio), int(img.height * ratio)),
-                Image.LANCZOS,
-            )
+        img = self._verkleinert_dekodieren(inhalt, max_dimension)
 
         buf = io.BytesIO()
         img.save(buf, format='JPEG', quality=qualitaet, optimize=True)

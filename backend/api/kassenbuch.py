@@ -837,7 +837,8 @@ def delete_anhang(kasse_id: int, buchung_id: int, anhang_id: int, user: CurrentU
         raise HTTPException(status_code=404, detail=f"Buchung {buchung_id} nicht gefunden.")
     if buchung.kasse_id != kasse_id:
         raise HTTPException(status_code=404, detail="Buchung gehört nicht zu dieser Kasse.")
-    ok = db.kassenbuch.mark_anhang_deleted(anhang_id, deleted_by=user.username)
+    ok = db.kassenbuch.mark_anhang_deleted(anhang_id, deleted_by=user.username,
+                                           buchung_id=buchung_id)
     if not ok:
         raise HTTPException(status_code=404, detail=f"Anhang {anhang_id} nicht gefunden.")
 

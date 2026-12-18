@@ -509,7 +509,7 @@ class TestBelegLebensdauer:
         a = db.kassenbuch.add_anhang(buchung_id=b.id, original_name="falsch.pdf",
                                      mime_type="application/pdf", inhalt=b"%PDF x",
                                      hochgeladen_von=hochlader.id)
-        db.kassenbuch.mark_anhang_deleted(a.id, deleted_by="TEST")
+        db.kassenbuch.mark_anhang_deleted(a.id, deleted_by="TEST", buchung_id=b.id)
 
         _altern(db, 100)          # Buchung bleibt aktiv, nur der Anhang ist im Papierkorb
 

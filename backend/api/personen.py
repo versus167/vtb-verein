@@ -10,7 +10,7 @@ from app.models.permission import BASE_PERMISSIONS, Permission
 from app.services.person_service import PersonService
 from app.services.user_service import UserService
 from ..core.deps import CurrentUser, DB
-from ..core.authz import authorize_role_assignment
+from ..core.authz import authorize_admin_konto, authorize_role_assignment
 from ..core.scope import (
     BANKDATEN_FELDER, bankdaten_filtern, bankdaten_mitglied_ids, darf_bankdaten,
     require_mitglied, require_person, visible_mitglied_ids,
@@ -239,16 +239,15 @@ def _require_freischalt_zugriff(user, db, mitglied_id: int) -> None:
 def _nur_mitgliedskonto(user, db, ziel) -> None:
     """Riegelt Eingriffe an Konten ab, die mehr sind als ein Mitgliedszugang.
 
-    Wer Rechte vergeben darf, darf ohnehin alles hier. Alle anderen sollen weder
-    einem Administrator noch jemandem mit weitergehenden Rechten (per Funktion oder
-    Grant) den Zugang entziehen oder ihn über eine neue Login-Adresse übernehmen –
-    das ist Sache der Rechteverwaltung.
+    Ein Admin-Konto ändert nur ein Admin (:func:`authorize_admin_konto`) – das gilt
+    auch für die Rechteverwaltung, sonst übernähme sie den Admin über eine neue
+    Login-Adresse. Wer Rechte vergeben darf, darf ansonsten alles hier. Alle anderen
+    sollen auch niemandem mit weitergehenden Rechten (per Funktion oder Grant) den
+    Zugang entziehen oder ihn übernehmen – das ist Sache der Rechteverwaltung.
     """
+    authorize_admin_konto(user, ziel)
     if user.has_permission(Permission.PERSONEN_PERMISSIONS):
         return
-    if ziel.role == 'admin':
-        raise HTTPException(status_code=403,
-                            detail="Administratoren-Zugänge kann nur die Rechteverwaltung ändern")
     weitergehend = db.permissions.get_effective_permissions(ziel.id).keys() - BASE_PERMISSIONS
     if weitergehend:
         raise HTTPException(
@@ -1057,6 +1056,9 @@ def update_person_user(user_id: int, data: PersonUserUpdate, user: CurrentUser, 
     target = db.get_user_by_id(user_id)
     if target is None:
         raise HTTPException(status_code=404, detail="User nicht gefunden")
+    # Login-Adresse/Benutzername/aktiv eines Admins: nur durch einen Admin. Sonst
+    # setzte die Rechteverwaltung eine eigene Adresse und holte sich den Login-Link.
+    authorize_admin_konto(user, target)
     role = authorize_role_assignment(user, data.role, current_role=target.role)
     data.email = mailadresse_or_422(data.email)
     svc = UserService(db)

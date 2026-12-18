@@ -71,12 +71,21 @@ class KassenbuchungAnhangRepository:
         self.conn.commit()
         return self.get(new_id)
 
-    def mark_deleted(self, id: int, deleted_by: str) -> bool:
-        cursor = self.conn.execute(
-            "UPDATE kassenbuchung_anhaenge SET deleted_at = CURRENT_TIMESTAMP, deleted_by = %s "
-            "WHERE id = %s AND deleted_at IS NULL",
-            (deleted_by, id)
-        )
+    def mark_deleted(self, id: int, deleted_by: str, buchung_id: int | None = None) -> bool:
+        """Soft-Delete. Mit ``buchung_id`` nur, wenn der Beleg zu dieser Buchung gehört.
+
+        Der Abgleich steht im SQL statt davor im Router: Die Rechteprüfung gilt der
+        Kasse/Buchung aus der URL – ohne ihn löschte ein Schreibrecht an der *eigenen*
+        Kasse die Belege *jeder* Kasse (fortlaufende IDs). ``None`` nur für den
+        internen Aufräumpfad, der den Beleg gerade selbst angelegt hat.
+        """
+        sql = ("UPDATE kassenbuchung_anhaenge SET deleted_at = CURRENT_TIMESTAMP, deleted_by = %s "
+               "WHERE id = %s AND deleted_at IS NULL")
+        params = [deleted_by, id]
+        if buchung_id is not None:
+            sql += " AND buchung_id = %s"
+            params.append(buchung_id)
+        cursor = self.conn.execute(sql, params)
         self.conn.commit()
         return cursor.rowcount > 0
 

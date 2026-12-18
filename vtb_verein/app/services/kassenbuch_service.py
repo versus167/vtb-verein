@@ -922,8 +922,9 @@ class KassenbuchService:
         """
         return self._anhang_repo.get(id)
 
-    def mark_anhang_deleted(self, id: int, deleted_by: str) -> bool:
-        return self._anhang_repo.mark_deleted(id, deleted_by)
+    def mark_anhang_deleted(self, id: int, deleted_by: str, *, buchung_id: int) -> bool:
+        """False, wenn der Beleg fehlt, schon gelöscht ist oder an einer anderen Buchung hängt."""
+        return self._anhang_repo.mark_deleted(id, deleted_by, buchung_id=buchung_id)
 
     # -----------------------------------
     # Zählprotokoll (Kassenzählung / Stückelung)
