@@ -90,8 +90,9 @@ def test_scanner_bleibt_ohne_blob_und_fremde_herkunft(client):
 
     `blob:` bleibt draußen, obwohl der Lader des ERP es bräuchte — genau
     darüber baut sich eine XSS-Lücke zu Skriptausführung aus. Der Lader in
-    public/vendor/beleg-scan.js hängt die Bibliothek deshalb als normales
-    <script src> ein.
+    public/vendor/beleg-scan.js führt den (auf dem Gerät gespeicherten)
+    Bibliothekstext deshalb per indirektem eval aus — 'unsafe-eval' braucht
+    OpenCV ohnehin, ein zweites Zugeständnis entsteht so nicht (#222).
     """
     script_src = _direktive(_csp(client, SCANNER), "script-src")
     assert "blob:" not in script_src

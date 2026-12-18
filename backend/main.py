@@ -140,6 +140,10 @@ _CSP = "; ".join([
 # zeigt selbst keine Vereinsdaten — es sieht nur das Kamerabild und schickt das
 # fertige PDF per postMessage nach oben.
 #
+# 'unsafe-eval' trägt auch den Lader: Er hält den Bibliothekstext in IndexedDB
+# und führt ihn per indirektem eval aus (#222), weil der HTTP-Cache 11 MB nicht
+# verlässlich behält. `blob:` in script-src ist dafür bewusst NICHT nötig.
+#
 # `frame-ancestors 'self'` statt 'none', sonst dürfte die App es nicht
 # einbetten; passend dazu setzt die Middleware hier X-Frame-Options auf
 # SAMEORIGIN (DENY verbietet auch die eigene Herkunft).
