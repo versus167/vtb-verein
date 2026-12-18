@@ -20,7 +20,9 @@
        ihn), Antwort ist das PDF statt einer Beleg-ID,
      * „Zur Überweisung" und Projekt-Mappe entfallen (Entscheid Marko),
      * Material Icons statt Bootstrap-Icons,
-     * OpenCV wird als normales <script src> geladen statt als Blob-Script.
+     * OpenCV wird per indirektem eval ausgeführt statt als Blob-Script
+       (blob: bleibt aus script-src draußen) und auf dem Gerät in IndexedDB
+       abgelegt (#222), s. loadOpenCv().
 
    WARUM EIGENES DOKUMENT statt Teil der Vue-App: OpenCV.js braucht
    'unsafe-eval' und `connect-src data:` (gemessen, s. backend/main.py). Diese
@@ -30,7 +32,7 @@
 
    Bildlogik (Erkennung, Entzerrung, Filter) liegt unverändert in
    scan-detect.js daneben und läuft komplett im Browser mit opencv.js
-   (10,9 MB, einmalig geladen, danach aus dem Browser-Cache).
+   (10,9 MB, einmalig geladen, danach aus dem Gerätespeicher).
 
    OpenCV.js-Fallen:
    - Jede cv.Mat muss per delete() freigegeben werden, sonst läuft der
@@ -114,6 +116,7 @@
 
     const state = {
         cv: null, cvError: null,
+        cvAusgefuehrt: false,  // Bibliothekstext lief in diesem Dokument schon einmal
         stream: null, facing: 'environment', cameraError: null,
         view: 'camera', detecting: false, lastTick: 0,
         liveQuad: null, prevQuad: null, stableCount: 0,
@@ -200,48 +203,114 @@
         dom.retry.hidden = !error;
     }
 
-    /** Lädt ein Skript als normales <script src> und wartet auf onload. */
-    function ladeSkript(url) {
+    /* Gerätespeicher für die Bibliothek (Ticket #222).
+     *
+     * Der HTTP-Cache trägt OpenCV nicht verlässlich: Bei einem Zertifikatsfehler
+     * legen Chrome und die Android-WebView gar nichts ab, und auch sonst wirft
+     * der Browser eine Datei dieser Größe gern wieder hinaus — dann lud jedes
+     * Öffnen erneut 11 MB. Deshalb liegt der Text selbst in IndexedDB, genau
+     * eine Fassung, Schlüssel ist die URL samt ?v= (neue App-Version → neuer
+     * Schlüssel → einmal frisch laden). Jeder Fehler hier ist harmlos: Dann
+     * wird eben übers Netz geladen wie früher. */
+    const GERAET_DB    = 'vtb-scanner';
+    const GERAET_STORE = 'dateien';
+    const START_FRIST_GERAET = 30000;  // so lange darf die Gerätefassung zum Starten brauchen
+    const START_FRIST_NETZ   = 90000;
+
+    function geraetDb() {
         return new Promise((resolve, reject) => {
-            const s = document.createElement('script');
-            s.src = url;
-            s.onload = () => resolve();
-            s.onerror = () => reject(new Error('Scanner-Bibliothek ist beschädigt'));
-            document.head.appendChild(s);
+            if (!window.indexedDB) { reject(new Error('kein IndexedDB')); return; }
+            const req = indexedDB.open(GERAET_DB, 1);
+            req.onupgradeneeded = () => req.result.createObjectStore(GERAET_STORE);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+            req.onblocked = () => reject(new Error('IndexedDB blockiert'));
         });
     }
 
+    /** Eine Transaktion auf dem Store; `arbeit(store)` liefert den Request,
+     *  dessen Ergebnis zurückkommt (oder nichts). */
+    async function geraetTx(modus, arbeit) {
+        const db = await geraetDb();
+        try {
+            return await new Promise((resolve, reject) => {
+                const tx = db.transaction(GERAET_STORE, modus);
+                const req = arbeit(tx.objectStore(GERAET_STORE));
+                tx.oncomplete = () => resolve(req ? req.result : undefined);
+                tx.onerror = () => reject(tx.error);
+                tx.onabort = () => reject(tx.error || new Error('abgebrochen'));
+            });
+        } finally {
+            db.close();
+        }
+    }
+
+    async function geraetLesen(key) {
+        try {
+            const text = await geraetTx('readonly', (s) => s.get(key));
+            return typeof text === 'string' && text.length ? text : null;
+        } catch (e) { dbg('gerätespeicher lesen', e); return null; }
+    }
+
+    async function geraetSpeichern(key, text) {
+        try {
+            // clear() vorweg: Es bleibt nur die Fassung der aktuellen Version.
+            await geraetTx('readwrite', (s) => { s.clear(); s.put(text, key); });
+            dbg('opencv auf dem gerät gespeichert');
+            // Bitten, den Speicher nicht bei Platzmangel still zu räumen.
+            if (navigator.storage && navigator.storage.persist) {
+                navigator.storage.persist().then((ok) => dbg('storage.persist', ok), () => {});
+            }
+        } catch (e) { dbg('gerätespeicher schreiben', e); }
+    }
+
+    async function geraetVerwerfen() {
+        try { await geraetTx('readwrite', (s) => { s.clear(); }); }
+        catch (e) { dbg('gerätespeicher verwerfen', e); }
+    }
+
     /**
-     * Zieht die Datei einmal durch und meldet dabei den Fortschritt. Die Bytes
-     * werden verworfen — es geht nur darum, den HTTP-Cache zu füllen und den
-     * Balken zu zeigen.
-     *
-     * Das ERP hängt die geladenen Bytes anschließend als Blob-Script ein. Das
-     * geht hier nicht: `blob:` steht auch in der gelockerten Richtlinie dieses
-     * Dokuments nicht in script-src, weil genau darüber sich eine XSS-Lücke zu
-     * Skriptausführung ausbaut. Der zweite Zugriff unten läuft deshalb als
-     * normales <script src> und wird aus dem Cache bedient (die Datei kommt mit
-     * `immutable`, s. backend/main.py). Fällt der Cache aus, lädt sie ein
-     * zweites Mal — unschön, aber richtig.
+     * Lädt die Datei übers Netz, meldet dabei den Fortschritt und gibt den
+     * Text zurück. Früher wurden die Bytes hier verworfen und ein zweites
+     * <script src> holte sie noch einmal — in der Hoffnung auf den HTTP-Cache.
      */
-    async function waermeCache(url, onProgress) {
+    async function ladeText(url, onProgress) {
         const resp = await fetch(url, { credentials: 'same-origin' });
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const total = parseInt(resp.headers.get('Content-Length') || '0', 10);
         if (!resp.body || !resp.body.getReader) {
             const txt = await resp.text();
             onProgress(1, txt.length);
-            return txt.length;
+            return txt;
         }
         const reader = resp.body.getReader();
+        const teile = [];
         let got = 0;
         for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
+            teile.push(value);
             got += value.length;
             onProgress(total ? got / total : 0, got);
         }
-        return got;
+        return new Blob(teile).text();
+    }
+
+    /**
+     * Führt den Bibliothekstext im globalen Rahmen aus. Indirektes eval setzt
+     * window.cv wie ein <script> (die UMD-Hülle bekommt `this` = window).
+     * Das braucht 'unsafe-eval' — das hat diese Seite ohnehin, weil OpenCV
+     * selbst mit `new Function` arbeitet (s. backend/main.py). Der Blob-Weg
+     * des ERP bleibt zu: `blob:` steht bewusst nicht in script-src.
+     */
+    function fuehreAus(text) {
+        state.cvAusgefuehrt = true;
+        try {
+            (0, eval)(text);
+        } catch (e) {
+            dbg('opencv ausführen', e);
+            throw new Error('Scanner-Bibliothek ist beschädigt');
+        }
     }
 
     /**
@@ -252,31 +321,58 @@
      */
     async function loadOpenCv() {
         if (window.cv && window.cv.calledRun && window.cv.Mat) return { mod: window.cv };
-        setLoading('Scanner wird geladen …', undefined, 0);
-        const bytes = await waermeCache(OPENCV, (frac, got) => {
-            setLoading('Scanner wird geladen … ' + (frac ? Math.round(frac * 100) + ' %' : fmtSize(got)), undefined, frac);
-        });
-        setLoading('Scanner startet …', undefined, 1);
-        dbg('opencv geladen', bytes, 'Bytes');
-        await ladeSkript(OPENCV);
+        // Der Hinweis entsteht hier und nicht im HTML: Ob es „das erste Mal“
+        // ist, weiß erst der Blick in den Gerätespeicher.
+        setLoading('Scanner startet …', '', 0);
+        let text = await geraetLesen(OPENCV);
+        const vomGeraet = !!text;
+        if (vomGeraet) {
+            setLoading('Scanner startet …', '', 1);
+            dbg('opencv vom gerät', text.length, 'Zeichen');
+        } else {
+            const hinweis = 'Einmalig ca. 11 MB, danach bleibt er auf diesem Gerät gespeichert.';
+            setLoading('Scanner wird geladen …', hinweis, 0);
+            text = await ladeText(OPENCV, (frac, got) => {
+                setLoading('Scanner wird geladen … ' + (frac ? Math.round(frac * 100) + ' %' : fmtSize(got)), hinweis, frac);
+            });
+            setLoading('Scanner startet …', hinweis, 1);
+            dbg('opencv geladen', text.length, 'Zeichen');
+        }
+        // Eine kaputte Gerätefassung muss weg, sonst hängt jedes Öffnen bis
+        // zum Zeitlimit; „Nochmal versuchen“ lädt dann frisch.
+        try {
+            fuehreAus(text);
+        } catch (e) {
+            if (vomGeraet) await geraetVerwerfen();
+            throw e;
+        }
         // Bereitschaft: calledRun (Modul fertig) oder onRuntimeInitialized abwarten.
         // cv.then NICHT benutzen (altes Emscripten-Thenable → Endlosschleife).
-        const wrapped = await new Promise((resolve, reject) => {
-            const t0 = Date.now();
-            const done = (c) => resolve({ mod: c });
-            (function check() {
-                const c = window.cv;
-                if (c && c.calledRun && c.Mat) { done(c); return; }
-                if (c && !c.__scnHooked) {
-                    c.__scnHooked = true;
-                    const old = c.onRuntimeInitialized;
-                    c.onRuntimeInitialized = function () { if (typeof old === 'function') old(); done(c); };
-                }
-                if (Date.now() - t0 > 90000) { reject(new Error('Scanner-Bibliothek startet nicht')); return; }
-                setTimeout(check, 60);
-            })();
-        });
+        const frist = vomGeraet ? START_FRIST_GERAET : START_FRIST_NETZ;
+        let wrapped;
+        try {
+            wrapped = await new Promise((resolve, reject) => {
+                const t0 = Date.now();
+                const done = (c) => resolve({ mod: c });
+                (function check() {
+                    const c = window.cv;
+                    if (c && c.calledRun && c.Mat) { done(c); return; }
+                    if (c && !c.__scnHooked) {
+                        c.__scnHooked = true;
+                        const old = c.onRuntimeInitialized;
+                        c.onRuntimeInitialized = function () { if (typeof old === 'function') old(); done(c); };
+                    }
+                    if (Date.now() - t0 > frist) { reject(new Error('Scanner-Bibliothek startet nicht')); return; }
+                    setTimeout(check, 60);
+                })();
+            });
+        } catch (e) {
+            if (vomGeraet) await geraetVerwerfen();
+            throw e;
+        }
         dbg('opencv bereit');
+        // Erst jetzt ablegen: Die Fassung ist vollständig und läuft nachweislich.
+        if (!vomGeraet) geraetSpeichern(OPENCV, text);
         return wrapped;
     }
 
@@ -1291,7 +1387,13 @@
         state.stableCount = 0;
     });
     dom.stack.addEventListener('click', () => { if (state.pages.length) { showView('pages'); renderPages(); } });
-    dom.retry.addEventListener('click', () => boot());
+    // Lief der Bibliothekstext hier schon einmal an, hängt ein halbes Modul
+    // (window.cv, Module) im Dokument; ein zweiter Lauf darüber erbt dessen
+    // Zustand. Dann frisch laden — der Gerätespeicher ist da schon geleert.
+    dom.retry.addEventListener('click', () => {
+        if (state.cvAusgefuehrt && !state.cv) location.reload();
+        else boot();
+    });
 
     // Zurück zur Rechnung. Das Dokument kann sich nicht selbst schließen — es
     // steckt im Rahmen der App, die den Dialog hält. Also Bescheid sagen.

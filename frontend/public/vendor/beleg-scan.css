@@ -329,6 +329,9 @@ button { font: inherit; color: inherit; }
     transition: background .12s, transform .1s;
 }
 .scn-btn:active { transform: scale(.97); }
+/* inline-flex oben schlägt das hidden-Attribut — ohne das stand „Nochmal
+   versuchen“ schon beim normalen Laden da (#222). */
+.scn-btn[hidden] { display: none; }
 .scn-btn:disabled { opacity: .45; pointer-events: none; }
 .scn-btn-primary { background: var(--scn-green); color: var(--scn-green-dark); border-color: var(--scn-green); }
 .scn-btn-ghost { background: rgba(255, 255, 255, .1); color: var(--scn-text); }
