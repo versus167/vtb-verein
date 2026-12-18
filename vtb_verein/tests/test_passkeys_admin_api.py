@@ -60,13 +60,19 @@ class _WebAuthn:
 
 
 def _admin(rechte=(Permission.PERSONEN_PERMISSIONS,)):
-    return SimpleNamespace(id=1, username="vorstand", has_permission=lambda p: p in rechte)
+    # Vereinsweit (allowed_abteilungen → None), aber kein Admin – der Regelfall
+    # „Vorstand verwaltet Konten“.
+    return SimpleNamespace(id=1, username="vorstand", role="mitglied",
+                           has_permission=lambda p: p in rechte,
+                           allowed_abteilungen=lambda p: None)
 
 
 def _db():
-    ziele = {7: SimpleNamespace(id=7, username="mitglied7"), 8: SimpleNamespace(id=8, username="m8")}
+    ziele = {7: SimpleNamespace(id=7, username="mitglied7", role="mitglied"),
+             8: SimpleNamespace(id=8, username="m8", role="mitglied")}
     return SimpleNamespace(webauthn=_WebAuthn(), access_log_repository=_AccessLog(),
-                           get_user_by_id=lambda uid: ziele.get(uid))
+                           get_user_by_id=lambda uid: ziele.get(uid),
+                           get_mitglied_by_user_id=lambda uid: None)
 
 
 def _request():

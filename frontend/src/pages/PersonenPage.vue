@@ -119,7 +119,7 @@
         <q-separator />
         <!-- Aktions-Icons in Standardgröße (statt dense/sm): am Handy sicher treffbar; wrap erlaubt eine 2. Zeile. -->
         <q-card-actions class="q-px-sm q-py-xs wrap">
-          <q-btn v-if="canManageUsers && p.user_id" flat round icon="edit" color="primary"
+          <q-btn v-if="darfAccountBearbeiten(p)" flat round icon="edit" color="primary"
             @click="openEditUserDialog(p)">
             <q-tooltip>Account bearbeiten</q-tooltip>
           </q-btn>
@@ -319,7 +319,7 @@
 
       <template #body-cell-actions="props">
         <q-td :props="props" style="white-space: nowrap">
-          <q-btn v-if="canManageUsers && props.row.user_id" flat dense round icon="edit" color="primary" size="sm"
+          <q-btn v-if="darfAccountBearbeiten(props.row)" flat dense round icon="edit" color="primary" size="sm"
             @click="openEditUserDialog(props.row)">
             <q-tooltip>Account bearbeiten</q-tooltip>
           </q-btn>
@@ -493,9 +493,6 @@
             :model-value="editUserForm.role === 'admin'"
             @update:model-value="v => editUserForm.role = v ? 'admin' : 'mitglied'"
             label="Administrator (uneingeschränkter Zugriff)" />
-          <div v-else-if="editUserForm.role === 'admin'" class="text-caption text-grey-7">
-            <q-icon name="shield" size="xs" class="q-mr-xs" />Administrator – nur ein Administrator kann dieses Recht ändern
-          </div>
           <q-toggle :model-value="editUserForm.active && !editOhneZugang"
             @update:model-value="v => editUserForm.active = v"
             label="Aktiv" :disable="editOhneZugang" />
@@ -1069,6 +1066,11 @@ const canWrite = computed(() => auth.hasPermission('personen.write'))
 const canDelete = computed(() => auth.hasPermission('personen.delete'))
 // Login-Accounts darf nur anlegen, wer Berechtigungen vergeben darf.
 const canManageUsers = computed(() => auth.hasPermission('personen.permissions'))
+// Den Zugang eines Admin-Kontos (Login-Adresse, Passwort, Passkeys) ändert nur ein
+// Admin – das Backend lehnt es sonst ab (core/authz.py::authorize_admin_konto).
+function darfAccountBearbeiten(row) {
+  return canManageUsers.value && !!row.user_id && (row.role !== 'admin' || canAssignAdmin.value)
+}
 // Personenart bei der Neuanlage: Gastspieler (Gastspielgenehmigung) sind keine
 // Vereinsmitglieder – ohne Mitgliedsnummer/Eintritt/Zahlung, ohne Beiträge/Statistik.
 const artOptions = [

@@ -22,7 +22,8 @@ from fastapi import HTTPException  # noqa: E402
 from backend.api import users as api  # noqa: E402
 
 _ACTOR = SimpleNamespace(id=1, username='admin', role='admin',
-                         has_permission=lambda p: True)
+                         has_permission=lambda p: True,
+                         allowed_abteilungen=lambda p: None)
 
 
 class _ServiceStub:
@@ -44,6 +45,7 @@ def _db(version=3):
                            last_seen=None, version=version)
     ns = SimpleNamespace(user=user)
     ns.get_user_by_id = lambda uid: user if uid == user.id else None
+    ns.get_mitglied_by_user_id = lambda uid: None
     return ns
 
 

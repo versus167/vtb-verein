@@ -4,7 +4,10 @@ from typing import Optional
 from app.models.permission import Permission
 from app.services.user_service import UserService
 from ..core.deps import CurrentUser, DB
-from ..core.authz import authorize_permission_delegation, authorize_role_assignment
+from ..core.scope import require_person
+from ..core.authz import (
+    authorize_admin_konto, authorize_permission_delegation, authorize_role_assignment,
+)
 from ..core.validation import mailadresse_or_422
 from .auth import _log_access
 from .passkeys import _info as _passkey_info
@@ -183,6 +186,29 @@ def _require_permissions(user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Keine Berechtigung für Berechtigungsverwaltung")
 
 
+def _konto_ziel(user_id: int, user, db, *, aendern: bool = True):
+    """Fremdes Konto, an dessen Zugang (Daten, Passwort, Passkeys) gearbeitet wird.
+
+    Drei Prüfungen, die vorher fehlten bzw. nur zum Teil da waren:
+
+    * das Recht ``personen.permissions`` überhaupt (großzügig, wie bisher),
+    * der **Abteilungs-Scope**: Wer das Recht nur für eine Abteilung hat, kommt nur an
+      Konten von Mitgliedern dieser Abteilung – dieselbe Regel wie
+      ``personen.py::update_person_user``,
+    * bei ``aendern`` die **Admin-Grenze** (:func:`authorize_admin_konto`): Ohne sie
+      setzte ein Kontoverwalter einem Admin Passwort oder Login-Adresse und meldete
+      sich als Admin an.
+    """
+    _require_permissions(user)
+    require_person(user, db, user_id, Permission.PERSONEN_PERMISSIONS)
+    target = db.get_user_by_id(user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Benutzer nicht gefunden")
+    if aendern:
+        authorize_admin_konto(user, target)
+    return target
+
+
 def _user_to_dict(u):
     return {
         'id':         u.id,
@@ -353,10 +379,7 @@ def create_user(data: UserCreate, user: CurrentUser, db: DB):
 @router.put("/{user_id}")
 def update_user(user_id: int, data: UserUpdate, user: CurrentUser, db: DB):
     # Account-Daten ändern: nur mit dem Recht, Berechtigungen zu vergeben.
-    _require_permissions(user)
-    target = db.get_user_by_id(user_id)
-    if target is None:
-        raise HTTPException(status_code=404, detail="Benutzer nicht gefunden")
+    target = _konto_ziel(user_id, user, db)
     role = authorize_role_assignment(user, data.role, current_role=target.role)
     email = mailadresse_or_422(data.email)
     service = UserService(db)
@@ -378,7 +401,7 @@ def update_user(user_id: int, data: UserUpdate, user: CurrentUser, db: DB):
 @router.post("/{user_id}/password")
 def change_password(user_id: int, data: PasswordChange, user: CurrentUser, db: DB):
     # Fremdes Account-Passwort setzen: nur mit dem Recht, Berechtigungen zu vergeben.
-    _require_permissions(user)
+    _konto_ziel(user_id, user, db)
     service = UserService(db)
     try:
         service.change_password(user_id, data.new_password, updated_by=user.username)
@@ -490,23 +513,16 @@ def set_permissions(user_id: int, data: PermissionsUpdate, user: CurrentUser, db
 # entscheidet darüber, wie man in ein fremdes Konto hineinkommt. Das Mitglied selbst
 # verwaltet seine Passkeys im Profil (backend/api/passkeys.py).
 
-def _passkey_ziel(user_id: int, user, db):
-    _require_permissions(user)
-    target = db.get_user_by_id(user_id)
-    if target is None:
-        raise HTTPException(status_code=404, detail="Benutzer nicht gefunden")
-    return target
-
-
 @router.get("/{user_id}/passkeys")
 def list_user_passkeys(user_id: int, user: CurrentUser, db: DB):
-    target = _passkey_ziel(user_id, user, db)
+    # Nur ansehen: Die Admin-Grenze gilt fürs Ändern, der Scope aber auch hier.
+    target = _konto_ziel(user_id, user, db, aendern=False)
     return [_passkey_info(r).model_dump() for r in db.webauthn.list_active_for_user(target.id)]
 
 
 @router.delete("/{user_id}/passkeys/{passkey_id}")
 def revoke_user_passkey(user_id: int, passkey_id: int, request: Request, user: CurrentUser, db: DB):
-    target = _passkey_ziel(user_id, user, db)
+    target = _konto_ziel(user_id, user, db)
     if not db.webauthn.widerrufen(passkey_id, target.id, revoked_by=user.username):
         raise HTTPException(status_code=404, detail="Passkey nicht gefunden")
     _log_access(db, request, "passkey_revoked", user_id=target.id, username=target.username,
@@ -516,7 +532,7 @@ def revoke_user_passkey(user_id: int, passkey_id: int, request: Request, user: C
 
 @router.delete("/{user_id}/passkeys")
 def revoke_all_user_passkeys(user_id: int, request: Request, user: CurrentUser, db: DB):
-    target = _passkey_ziel(user_id, user, db)
+    target = _konto_ziel(user_id, user, db)
     anzahl = db.webauthn.widerrufen_alle_fuer_user(target.id, revoked_by=user.username)
     if anzahl:
         _log_access(db, request, "passkey_revoked", user_id=target.id, username=target.username,

@@ -25,11 +25,10 @@ def authorize_role_assignment(actor, requested_role: str | None,
                               current_role: str | None = None) -> str:
     """Prüft eine Rollen-Zuweisung und gibt die normalisierte Zielrolle zurück.
 
-    Nur das *Ändern* des Admin-Flags (Vergeben oder Entziehen) erfordert, dass der
-    handelnde User selbst Admin ist. Bleibt das Flag unverändert, darf z. B. ein
-    Bearbeiter (personen.write) die übrigen Account-Daten auch eines Admins
-    bearbeiten. Beim Anlegen (current_role=None) zählt das Setzen auf 'admin' als
-    Änderung.
+    Das *Ändern* des Admin-Flags (Vergeben oder Entziehen) erfordert, dass der
+    handelnde User selbst Admin ist. Beim Anlegen (current_role=None) zählt das
+    Setzen auf 'admin' als Änderung. Die übrigen Account-Daten eines bestehenden
+    Admin-Kontos bewacht zusätzlich :func:`authorize_admin_konto`.
     """
     new_role = normalize_role(requested_role)
     flag_aenderung = (new_role == "admin") != (current_role == "admin")
@@ -39,6 +38,27 @@ def authorize_role_assignment(actor, requested_role: str | None,
             detail="Nur Administratoren dürfen das Administrator-Recht vergeben oder entziehen.",
         )
     return new_role
+
+
+def authorize_admin_konto(actor, ziel) -> None:
+    """Den Zugang eines Admin-Kontos ändert nur ein Admin.
+
+    Gemeint ist alles, womit man in ein Konto hineinkommt oder es dem Inhaber
+    entzieht: Passwort, Login-Adresse, Benutzername, Aktiv-Schalter, Passkeys.
+    Ohne diese Regel hebelte jeder, der Konten verwaltet (personen.permissions,
+    auch nur abteilungsgebunden), die Admin-Grenze aus
+    :func:`authorize_role_assignment` über einen Umweg aus: Er setzt das Passwort
+    oder die Login-Adresse eines Admins, meldet sich als dieser an und hat damit
+    jedes Recht – ganz ohne das Admin-Flag anzufassen.
+
+    Für Nicht-Admin-Konten gilt die Regel nicht; dort bleibt es beim Recht des
+    jeweiligen Endpunkts.
+    """
+    if getattr(ziel, "role", None) == "admin" and getattr(actor, "role", None) != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Den Zugang eines Administrators kann nur ein Administrator ändern.",
+        )
 
 
 def authorize_permission_delegation(actor, permissions, *,
