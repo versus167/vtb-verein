@@ -18,6 +18,7 @@ das PDF danach abgelegt wird — im Ticket-, Rechnungs- oder Kassenbuch-Upload,
 jeder mit seiner eigenen Regel.
 """
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from backend.core.deps import CurrentUser, DB
 from app.services.anhang_service import DateiZuGrossError
@@ -72,7 +73,10 @@ async def beleg_pdf(user: CurrentUser, db: DB,
         raise HTTPException(status_code=422, detail=meldung)
 
     try:
-        pdf = dienst.baue(seiten)
+        # Im Thread-Pool: Der Bau dekodiert jede Seite und ist reine Rechenzeit.
+        # Direkt im async-Endpunkt aufgerufen, hielte er die Event-Loop an – und
+        # mit nur einem Worker damit jede andere Anfrage aller Nutzer.
+        pdf = await run_in_threadpool(dienst.baue, seiten)
     except ScanFehlerError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
