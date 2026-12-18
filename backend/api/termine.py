@@ -179,11 +179,20 @@ def _darf_geburtstage_sehen(db: DB, user, mannschaft_id: int) -> bool:
     Ausdrücklich NICHT die Termin-ACL: `termine.verwalten` öffnet zwar jeden
     Mannschafts-Tab, ist aber kein Recht auf die Geburtsdaten des halben
     Vereins. Geburtstage sieht, wer selbst im Kader steht — oder wer die
-    Personendaten ohnehin lesen darf (`personen.read`, Admins eingeschlossen).
+    Personendaten der Team-Abteilung ohnehin lesen darf (`personen.read`
+    vereinsweit oder für genau diese Abteilung, Admins eingeschlossen). Ein
+    abteilungsgebundenes `personen.read` öffnet nicht die Teams anderer
+    Abteilungen.
     """
-    if user.has_permission(Permission.PERSONEN_READ):
+    if db.termine.get_access_for_user(user.id, mannschaft_id) is not None:
         return True
-    return db.termine.get_access_for_user(user.id, mannschaft_id) is not None
+    erlaubt = user.allowed_abteilungen(Permission.PERSONEN_READ)
+    if erlaubt is None:
+        return True
+    if not erlaubt:
+        return False
+    m = db.get_mannschaft(mannschaft_id)
+    return m is not None and m.abteilung_id in erlaubt
 
 
 def _zugriff(db: DB, user, mannschaft_id: int) -> Optional[str]:

@@ -29,15 +29,20 @@ _EIGENE = [{"id": 5, "name": "Erste", "saison": "2026/27",
 
 # Spieler der Mannschaft 5: keine globalen Rechte, aber im eigenen Kader.
 _SPIELER = SimpleNamespace(role='mitglied', username='spieler', id=7,
-                           has_permission=lambda p: False)
+                           has_permission=lambda p: False,
+                           allowed_abteilungen=lambda p: set())
 # Darf alle Termine verwalten, aber keine Personendaten lesen – der Fall aus #192.
 _TERMINCHEF = SimpleNamespace(role='mitglied', username='chef', id=3,
-                              has_permission=lambda p: p == 'termine.verwalten')
+                              has_permission=lambda p: p == 'termine.verwalten',
+                              allowed_abteilungen=lambda p: None if p == 'termine.verwalten' else set())
 _TERMINCHEF_MIT_PERSONEN = SimpleNamespace(
     role='mitglied', username='chef2', id=4,
-    has_permission=lambda p: p in ('termine.verwalten', 'personen.read'))
+    has_permission=lambda p: p in ('termine.verwalten', 'personen.read'),
+    # vereinsweit; das abteilungsgebundene Recht prüft test_geburtstage_abteilungsscope
+    allowed_abteilungen=lambda p: None if p in ('termine.verwalten', 'personen.read') else set())
 _ADMIN = SimpleNamespace(role='admin', username='admin', id=1,
-                         has_permission=lambda p: True)
+                         has_permission=lambda p: True,
+                         allowed_abteilungen=lambda p: None)
 
 
 def _db(*, acl=None, eigene=(), kader=(), calls=None):

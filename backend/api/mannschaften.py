@@ -9,7 +9,7 @@ from app.models.permission import Permission
 from app.db.mannschaft_repository import Mannschaft
 from app.db.mitglied_mannschaft_repository import VALID_ROLLEN
 from ..core.deps import CurrentUser, DB
-from ..core.scope import require_abteilung
+from ..core.scope import darf_mitglied, require_abteilung
 from ..core.validation import zuordnungsbeginn_or_400
 
 router = APIRouter(tags=["mannschaften"])
@@ -120,6 +120,28 @@ def _require_kader_write(user, db, mannschaft_id: int):
     m = db.get_mannschaft(mannschaft_id) if erlaubt else None
     if m is None or m.abteilung_id not in erlaubt:
         raise HTTPException(status_code=403, detail="Keine Berechtigung, diesen Kader zu bearbeiten")
+
+
+def _require_kader_kandidat(user, db, m, mitglied_ids):
+    """Nur Mitglieder in den Kader, die der Handelnde ohnehin sehen darf.
+
+    Wer den Kader pflegt, darf jedes Mitglied der Abteilung des Teams eintragen.
+    Abteilungsfremde nur, wer das Mitglied über `personen.read` (im eigenen Scope)
+    sehen darf — der Mitglied-Dialog im Personenbereich ordnet sie bewusst zu.
+    Sonst könnte ein Kader-ÜL beliebige Vereinsmitglieder eintragen und über den
+    Kader (Geburtstage, Kandidaten-Listen) deren Daten lesen.
+
+    Die Prüfung läuft VOR `zuordnungsbeginn_or_400`: Dessen Fehlermeldung nennt
+    das Eintrittsdatum, und nicht existente IDs liefern hier dieselbe 403 wie
+    fremde — so lässt sich weder das eine noch das andere abfragen.
+    """
+    for mid in mitglied_ids:
+        if db.mitglied_abteilung_exists_active(mid, m.abteilung_id):
+            continue
+        if darf_mitglied(user, db, mid, Permission.PERSONEN_READ):
+            continue
+        raise HTTPException(status_code=403,
+                            detail="Dieses Mitglied gehört nicht zur Abteilung der Mannschaft")
 
 
 SPITZNAME_MAX = 40
@@ -295,8 +317,10 @@ def add_kader(mannschaft_id: int, data: KaderCreate, user: CurrentUser, db: DB):
     _validate_rolle(data.rolle)
     if not (data.von or '').strip():
         raise HTTPException(status_code=422, detail="Zeitraum-Beginn (Von) ist erforderlich")
-    if db.get_mannschaft(mannschaft_id) is None:
+    m = db.get_mannschaft(mannschaft_id)
+    if m is None:
         raise HTTPException(status_code=404, detail="Mannschaft nicht gefunden")
+    _require_kader_kandidat(user, db, m, [data.mitglied_id])
     zuordnungsbeginn_or_400(db, data.mitglied_id, data.von)
     z = db.create_mitglied_mannschaft(
         data.mitglied_id, mannschaft_id, data.rolle, data.von, data.bis,
@@ -312,8 +336,12 @@ def add_kader_bulk(mannschaft_id: int, data: BulkKaderCreate, user: CurrentUser,
     _validate_rolle(data.rolle)
     if not (data.von or '').strip():
         raise HTTPException(status_code=422, detail="Zeitraum-Beginn (Von) ist erforderlich")
-    if db.get_mannschaft(mannschaft_id) is None:
+    m = db.get_mannschaft(mannschaft_id)
+    if m is None:
         raise HTTPException(status_code=404, detail="Mannschaft nicht gefunden")
+    # Alle IDs vorab prüfen, damit ein fremdes Mitglied nicht erst nach einem
+    # Teil der Einträge abbricht.
+    _require_kader_kandidat(user, db, m, data.mitglied_ids)
     existing = {z.mitglied_id for z in db.list_mannschaft_kader(mannschaft_id)}
     added, skipped = 0, 0
     for mid in data.mitglied_ids:
