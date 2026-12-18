@@ -1,6 +1,13 @@
 <template>
-  <q-layout view="lHh Lpr lFf">
+  <q-layout view="lHh Lpr lFf" :class="saison ? `vtb-saison--${saison}` : null">
     <q-header>
+      <!-- Saison-Deko (#223): Schnee bzw. Goldfunken hinter Titel und Knöpfen -->
+      <SaisonHimmel
+        v-if="saisonInfo"
+        class="vtb-saison-kopf-himmel"
+        :art="saisonInfo.partikel"
+        :feuerwerk="saisonInfo.feuerwerk"
+      />
       <q-toolbar>
         <!-- Kopfzeilen-Buttons am Handy ohne dense (42 statt 34 px) – leichter treffbar. -->
         <q-btn flat :dense="$q.screen.gt.sm" round icon="menu" @click="drawer = !drawer">
@@ -12,6 +19,10 @@
             :aria-label="`${aufgaben.gesamt} offene Aufgaben insgesamt`" />
         </q-btn>
         <q-toolbar-title>{{ toolbarTitle }}</q-toolbar-title>
+        <div v-if="zeigeSaisonGruss" class="vtb-saison-gruss">
+          <q-icon :name="saisonInfo.icon" size="18px" />
+          <span>{{ saisonInfo.gruss }}</span>
+        </div>
         <!-- Seiten-Refresh nur am Desktop: am Handy wirkte er neben „App neu laden"
              im Konto-Menü wie ein zweiter Reload-Knopf. Auto-Refresh bei App-Fokus
              bleibt aktiv. -->
@@ -99,7 +110,19 @@
           <!-- Wappen als Home-Button: gleiche Höhe wie die Header-Leiste daneben -->
           <q-item clickable :to="{ name: 'dashboard' }" exact active-class="vtb-nav-active" class="vtb-drawer-home">
             <q-item-section avatar>
-              <img src="/icons/logo-512.png" alt="Vereinslogo" class="vtb-drawer-home__logo" />
+              <span class="vtb-drawer-home__wappen">
+                <img src="/icons/logo-512.png" alt="Vereinslogo" class="vtb-drawer-home__logo" />
+                <!-- Weihnachtsmütze (#223), schräg aufs Wappen gesetzt -->
+                <svg v-if="saison === 'weihnachten'" class="vtb-saison-muetze" viewBox="0 0 32 28" aria-hidden="true">
+                  <path d="M5 21C7 12 12 4.5 19 3.2C24 2.4 28.2 5.6 29 11.2C26.6 9.6 23.8 9.2 22.2 10.6C23.6 14.4 25 18 25.8 21Z" fill="#d62828" />
+                  <path d="M19 3.2C24 2.4 28.2 5.6 29 11.2C26.6 9.6 23.8 9.2 22.2 10.6C21 7.8 20.2 5.4 19 3.2Z" fill="#a4161a" />
+                  <path d="M10.5 19.5C12 13 14.5 8 18 5.2" stroke="#ff6b6b" stroke-width="1.2" stroke-linecap="round" fill="none" opacity=".55" />
+                  <rect x="2.5" y="19" width="26" height="6" rx="3" fill="#fff" />
+                  <rect x="2.5" y="22.6" width="26" height="2.4" rx="1.2" fill="#dde6ee" />
+                  <circle cx="29" cy="12" r="3" fill="#fff" />
+                  <circle cx="29.8" cy="12.8" r="1.6" fill="#dde6ee" />
+                </svg>
+              </span>
             </q-item-section>
             <q-item-section>Home</q-item-section>
           </q-item>
@@ -369,9 +392,11 @@ import AufgabenBadge from 'src/components/AufgabenBadge.vue'
 import FeedbackFab from 'src/components/FeedbackFab.vue'
 import PushStatusButton from 'src/components/PushStatusButton.vue'
 import PushHinweisBanner from 'src/components/PushHinweisBanner.vue'
+import SaisonHimmel from 'src/components/SaisonHimmel.vue'
 import { useRefreshControl, installAutoRefresh, registerGlobalRefresh } from 'src/composables/useRefresh'
 import { appInfo, ladeAppInfo, versionLabel } from 'src/composables/useAppInfo'
 import { THEME_AUSWAHL, setTheme, themeWahl, themeIcon, themeLabel } from 'src/composables/useTheme'
+import { saison, saisonInfo } from 'src/composables/useSaison'
 
 const router = useRouter()
 const route = useRoute()
@@ -420,6 +445,13 @@ const toolbarTitle = computed(() => {
   }
   return route.name === 'dashboard' ? '' : pageTitle.value
 })
+
+// Saison-Gruß (#223) in der Kopfleiste. Am Desktop immer; am Handy nur, wo kein
+// Seitentitel steht (Übersicht) — sonst drückt der Gruß den Titel auf ein paar
+// Buchstaben zusammen. Unter 360px blendet ihn saison.scss ganz aus.
+const zeigeSaisonGruss = computed(
+  () => !!saisonInfo.value && ($q.screen.gt.sm || !toolbarTitle.value),
+)
 
 // Zwei gebündelte Bereiche: „Einstellungen" (Funktionen/Abteilungen/Rechteübersicht) und „Sonstiges"
 // (Import/Bereinigung/Fibu-Export/Protokoll). Jeweils sichtbar, sobald der Nutzer
