@@ -752,7 +752,7 @@ def delete_anhang(ticket_id: int, anhang_id: int, user: CurrentUser, db: DB):
     ticket = _get_ticket_or_404(ticket_id, db)
     if not _can_write(ticket, user, db):
         raise HTTPException(status_code=403, detail="Kein Schreibzugriff auf dieses Ticket.")
-    ok = db.tickets.mark_anhang_deleted(anhang_id, deleted_by=user.username)
+    ok = db.tickets.mark_anhang_deleted(anhang_id, deleted_by=user.username, ticket_id=ticket_id)
     if not ok:
         raise HTTPException(status_code=404, detail=f"Anhang {anhang_id} nicht gefunden.")
 

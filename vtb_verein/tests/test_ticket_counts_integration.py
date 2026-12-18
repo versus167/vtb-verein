@@ -119,7 +119,7 @@ def test_ohne_kommentare_und_anhaenge_sind_es_null(db, ticket):
 def test_geloeschter_anhang_zaehlt_nicht_mehr(db, ticket, melder):
     anhang_id = _anhang(db, ticket.id, melder, 'weg.png')
     _anhang(db, ticket.id, melder, 'bleibt.png')
-    db.tickets.mark_anhang_deleted(anhang_id, deleted_by="test")
+    db.tickets.mark_anhang_deleted(anhang_id, deleted_by="test", ticket_id=ticket.id)
 
     assert db.tickets.get_ticket(ticket.id).anhang_count == 1
     assert _aus_liste(db, ticket.id).anhang_count == 1

@@ -498,8 +498,9 @@ class TicketService:
 
         return db_anhang
 
-    def mark_anhang_deleted(self, id: int, deleted_by: str) -> bool:
-        return self._anhang_repo.mark_deleted(id, deleted_by)
+    def mark_anhang_deleted(self, id: int, deleted_by: str, *, ticket_id: int) -> bool:
+        """False, wenn der Anhang fehlt, schon gelöscht ist oder an einem anderen Ticket hängt."""
+        return self._anhang_repo.mark_deleted(id, deleted_by, ticket_id=ticket_id)
 
     def get_anhaenge(self, ticket_id: int) -> list[TicketAnhang]:
         return self._anhang_repo.list_by_ticket(ticket_id)

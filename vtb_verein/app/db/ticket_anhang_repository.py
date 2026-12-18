@@ -64,12 +64,21 @@ class TicketAnhangRepository:
         self.conn.commit()
         return self.get(new_id)
 
-    def mark_deleted(self, id: int, deleted_by: str) -> bool:
-        cursor = self.conn.execute(
-            "UPDATE ticket_anhaenge SET deleted_at = CURRENT_TIMESTAMP, deleted_by = %s "
-            "WHERE id = %s AND deleted_at IS NULL",
-            (deleted_by, id)
-        )
+    def mark_deleted(self, id: int, deleted_by: str, ticket_id: int | None = None) -> bool:
+        """Soft-Delete. Mit ``ticket_id`` nur, wenn der Anhang zu diesem Ticket gehört.
+
+        Der Abgleich steht im SQL statt davor im Router: Die Rechteprüfung gilt dem
+        Ticket aus der URL – ohne ihn löschte ein Schreibrecht am *eigenen* Ticket
+        die Anhänge *jedes* Tickets (fortlaufende IDs). ``None`` nur für den
+        internen Aufräumpfad, der den Anhang gerade selbst angelegt hat.
+        """
+        sql = ("UPDATE ticket_anhaenge SET deleted_at = CURRENT_TIMESTAMP, deleted_by = %s "
+               "WHERE id = %s AND deleted_at IS NULL")
+        params = [deleted_by, id]
+        if ticket_id is not None:
+            sql += " AND ticket_id = %s"
+            params.append(ticket_id)
+        cursor = self.conn.execute(sql, params)
         self.conn.commit()
         return cursor.rowcount > 0
 
