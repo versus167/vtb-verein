@@ -7,6 +7,7 @@
         class="vtb-saison-kopf-himmel"
         :art="saisonInfo.partikel"
         :feuerwerk="saisonInfo.feuerwerk"
+        :dichte="1.5"
       />
       <q-toolbar>
         <!-- Kopfzeilen-Buttons am Handy ohne dense (42 statt 34 px) – leichter treffbar. -->
@@ -109,6 +110,16 @@
         <q-list>
           <!-- Wappen als Home-Button: gleiche Höhe wie die Header-Leiste daneben -->
           <q-item clickable :to="{ name: 'dashboard' }" exact active-class="vtb-nav-active" class="vtb-drawer-home">
+            <!-- Saison-Deko (#223): das Wappenfeld setzt die Kopfleiste fort, also
+                 schneit es hier mit — sonst stehen die Pünktchen des Musters wie
+                 eingefrorene Flocken neben dem fallenden Schnee. Ohne Feuerwerk,
+                 das bleibt der Kopfleiste. -->
+            <SaisonHimmel
+              v-if="saisonInfo"
+              class="vtb-saison-kopf-himmel"
+              :art="saisonInfo.partikel"
+              :dichte="1.5"
+            />
             <q-item-section avatar>
               <span class="vtb-drawer-home__wappen">
                 <img src="/icons/logo-512.png" alt="Vereinslogo" class="vtb-drawer-home__logo" />
