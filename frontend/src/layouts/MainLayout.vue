@@ -90,6 +90,31 @@
                 <q-item-section avatar><q-icon name="install_mobile" /></q-item-section>
                 <q-item-section>App installieren</q-item-section>
               </q-item>
+              <!-- Saison-Deko (#223) pro Gerät abschaltbar; aus sind nur die
+                   Partikel, Leiste/Mütze/Gruß bleiben. -->
+              <q-item
+                v-if="saisonInfo"
+                clickable
+                :disable="bewegungReduziert"
+                @click="setPartikelAus(!partikelAus)"
+              >
+                <q-item-section avatar><q-icon :name="saisonInfo.icon" /></q-item-section>
+                <q-item-section>
+                  <q-item-label>{{ saisonInfo.partikel === 'schnee' ? 'Schneefall' : 'Funkenflug' }}</q-item-label>
+                  <q-item-label v-if="bewegungReduziert" caption>
+                    Aus wegen „Bewegung reduzieren" im System
+                  </q-item-label>
+                </q-item-section>
+                <q-item-section side>
+                  <q-toggle
+                    :model-value="!partikelAus && !bewegungReduziert"
+                    :disable="bewegungReduziert"
+                    dense
+                    :aria-label="saisonInfo.partikel === 'schnee' ? 'Schneefall' : 'Funkenflug'"
+                    @update:model-value="(an) => setPartikelAus(!an)"
+                  />
+                </q-item-section>
+              </q-item>
               <q-item clickable v-close-popup @click="onReloadApp">
                 <q-item-section avatar><q-icon name="refresh" /></q-item-section>
                 <q-item-section>App neu laden</q-item-section>
@@ -106,6 +131,18 @@
     </q-header>
 
     <q-drawer v-model="drawer" show-if-above bordered>
+      <!-- Saison-Deko (#223): Schnee bzw. Funken auch im Menü — als Fortsetzung
+           des Seitenstreifens (gleiche Höhe und Dichte), aber hinter den
+           Einträgen und mit eigener Farbe, weil das Menü einen anderen
+           Untergrund hat als die Seite. -->
+      <SaisonHimmel
+        v-if="saisonInfo && drawer"
+        class="vtb-saison-menue-himmel"
+        :class="{ 'vtb-saison-himmel--dezent': !aufUebersicht }"
+        :art="saisonInfo.partikel"
+        :grund="saisonGrundMenue"
+        :dichte="saisonDichte"
+      />
       <q-scroll-area class="vtb-drawer-scroll">
         <q-list>
           <!-- Wappen als Home-Button: gleiche Höhe wie die Header-Leiste daneben -->
@@ -113,9 +150,10 @@
             <!-- Saison-Deko (#223): das Wappenfeld setzt die Kopfleiste fort, also
                  schneit es hier mit — sonst stehen die Pünktchen des Musters wie
                  eingefrorene Flocken neben dem fallenden Schnee. Ohne Feuerwerk,
-                 das bleibt der Kopfleiste. -->
+                 das bleibt der Kopfleiste. Nur bei offenem Menü — zugeklappt
+                 (Handy) würde es unsichtbar weiterrechnen. -->
             <SaisonHimmel
-              v-if="saisonInfo"
+              v-if="saisonInfo && drawer"
               class="vtb-saison-kopf-himmel"
               :art="saisonInfo.partikel"
               :dichte="1.5"
@@ -345,6 +383,19 @@
     </q-drawer>
 
     <q-page-container>
+      <!-- Saison-Deko (#223): Schnee bzw. Goldfunken oben über jeder Seite. Auf
+           der Übersicht im oberen Drittel samt Feuerwerk, auf Arbeitsseiten nur
+           ein schmaler, dünner Streifen — dort soll nichts über Zahlen und
+           Eingabefeldern rieseln. -->
+      <SaisonHimmel
+        v-if="saisonInfo"
+        class="vtb-saison-seiten-himmel"
+        :class="{ 'vtb-saison-himmel--dezent': !aufUebersicht }"
+        :art="saisonInfo.partikel"
+        :feuerwerk="saisonInfo.feuerwerk && aufUebersicht"
+        :grund="saisonGrundSeite"
+        :dichte="saisonDichte"
+      />
       <!-- PersonenPage wird gecacht, damit Filter/Sortierung/Seite/Scroll beim
            Zurückkehren (z.B. von der Berechtigungen-Seite) erhalten bleiben. -->
       <router-view v-slot="{ Component }">
@@ -406,8 +457,14 @@ import PushHinweisBanner from 'src/components/PushHinweisBanner.vue'
 import SaisonHimmel from 'src/components/SaisonHimmel.vue'
 import { useRefreshControl, installAutoRefresh, registerGlobalRefresh } from 'src/composables/useRefresh'
 import { appInfo, ladeAppInfo, versionLabel } from 'src/composables/useAppInfo'
-import { THEME_AUSWAHL, setTheme, themeWahl, themeIcon, themeLabel } from 'src/composables/useTheme'
-import { saison, saisonInfo } from 'src/composables/useSaison'
+import { THEME_AUSWAHL, setTheme, themeWahl, themeIcon, themeLabel, aktivesTheme } from 'src/composables/useTheme'
+import {
+  saison,
+  saisonInfo,
+  partikelAus,
+  setPartikelAus,
+  bewegungReduziert,
+} from 'src/composables/useSaison'
 
 const router = useRouter()
 const route = useRoute()
@@ -463,6 +520,18 @@ const toolbarTitle = computed(() => {
 const zeigeSaisonGruss = computed(
   () => !!saisonInfo.value && ($q.screen.gt.sm || !toolbarTitle.value),
 )
+
+// Schnee/Funken (#223) auf allen Seiten: auf der Übersicht voll, sonst dezent.
+const aufUebersicht = computed(() => route.name === 'dashboard')
+const saisonDichte = computed(() => (aufUebersicht.value ? 1 : 0.5))
+
+// Untergrund für die Partikelfarbe — auf Weiß schneit es eisblau, auf dem
+// VTB-Gelb funkelt es weiß statt golden. Seite und Menü getrennt: im Theme
+// „VTB" ist die Seite gelb, das Menü aber wappenblau.
+const saisonGrundSeite = computed(
+  () => ({ hell: 'hell', vtb: 'gelb', dunkel: 'dunkel' })[aktivesTheme.value] || 'dunkel',
+)
+const saisonGrundMenue = computed(() => (aktivesTheme.value === 'hell' ? 'hell' : 'dunkel'))
 
 // Zwei gebündelte Bereiche: „Einstellungen" (Funktionen/Abteilungen/Rechteübersicht) und „Sonstiges"
 // (Import/Bereinigung/Fibu-Export/Protokoll). Jeweils sichtbar, sobald der Nutzer

@@ -5,6 +5,10 @@
 //   1.1.–6.1.     neujahr      normale Leiste, nur Goldfunken
 //   ab 7.1.       —            alles aus; am 1.12. kommt es von selbst wieder
 //
+// Schnee/Funken fallen in der Kopfleiste, im Menü und im oberen Seitenstreifen
+// auf allen Seiten — auf der Übersicht voll, auf Arbeitsseiten dezent
+// (Saison-Himmel in MainLayout.vue). Abschaltbar pro Gerät (`partikelAus`).
+//
 // Maßgeblich ist der Kalendertag in Deutschland, nicht die Uhr/Zeitzone des
 // Geräts — sonst stünde ein Laptop mit UTC-Uhr an Silvester noch eine Stunde
 // in der Weihnachtsdeko.
@@ -81,7 +85,35 @@ const reduziert = ref(false)
 const versteckt = ref(false)
 const overlayOffen = ref(false)
 
-export const partikelErlaubt = computed(() => geladen.value && !reduziert.value)
+// Eigener Ausschalter pro Gerät (Konto-Menü), wie die Theme-Wahl: Seit die
+// Deko auf allen Seiten schneit, soll niemand dafür die Systemeinstellung
+// „reduzierte Bewegung" bemühen müssen. Aus sind nur die Partikel — Leiste,
+// Mütze und Gruß bleiben.
+const PARTIKEL_AUS_SCHLUESSEL = 'vtbSaisonPartikelAus'
+
+function partikelAusLesen() {
+  try {
+    return localStorage.getItem(PARTIKEL_AUS_SCHLUESSEL) === '1'
+  } catch {
+    return false
+  }
+}
+
+export const partikelAus = ref(partikelAusLesen())
+
+export function setPartikelAus(aus) {
+  partikelAus.value = !!aus
+  try {
+    if (aus) localStorage.setItem(PARTIKEL_AUS_SCHLUESSEL, '1')
+    else localStorage.removeItem(PARTIKEL_AUS_SCHLUESSEL)
+  } catch {
+    /* ohne localStorage gilt die Wahl nur bis zum Neuladen */
+  }
+}
+
+export const partikelErlaubt = computed(() => geladen.value && !reduziert.value && !partikelAus.value)
+// Fürs Konto-Menü: dort steht der Schalter dann still auf „aus".
+export const bewegungReduziert = computed(() => reduziert.value)
 export const partikelPause = computed(() => versteckt.value || overlayOffen.value)
 
 const OVERLAY_SELEKTOR = '[id^="q-portal--menu"], [id^="q-portal--dialog"]'
