@@ -139,7 +139,10 @@ export class SaisonPartikel {
     const proTeilchen = schnee ? 4200 : 9000
     const max = schnee ? 140 : 70
     const n = Math.round((flaeche / proTeilchen) * this.optionen.dichte)
-    return Math.max(schnee ? 10 : 6, Math.min(max, n))
+    // Kleine Untergrenze: Kopfleiste und das schmale Wappenfeld im Menü sollen
+    // gleich dicht verschneit sein — eine feste Mindestzahl würde das kleine
+    // Feld überproportional füllen.
+    return Math.max(schnee ? 4 : 3, Math.min(max, n))
   }
 
   _auffuellen(verteilt) {

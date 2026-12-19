@@ -58,9 +58,15 @@ $saison-goldpunkte: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000
   height: 100%;
   z-index: 0;
 }
-.q-layout[class*='vtb-saison--'] .q-header > .q-toolbar {
+.q-layout[class*='vtb-saison--'] .q-header > .q-toolbar,
+.q-layout[class*='vtb-saison--'] .vtb-drawer-home > .q-item__section {
   position: relative;
   z-index: 1;
+}
+// Das Wappenfeld trägt sein eigenes Canvas; die Mütze darf trotzdem über den
+// Rand hinausragen, die Flocken aber nicht ins Menü darunter.
+.q-layout[class*='vtb-saison--'] .vtb-drawer-home {
+  position: relative;
 }
 
 // Gruß in Gold mit kleinem Symbol. Darf auf dem Handy umbrechen (zwei Zeilen
